@@ -3,7 +3,7 @@ export const meta = {
   a1Code: 'A1.3',
   label: 'A1.3 Numbers & Time',
   active: true,
-  subtitle: 'Unit 3/8 · Numbers 0–2000, dollar prices, telling time, and age.',
+  subtitle: 'Unit 3/10 · Numbers 0–2000, dollar prices, telling time, and age.',
   description: 'Numbers 0–2000, prices, clock time, and age with TENER.',
   grammarTitle: 'Unit 3 Grammar Notes',
   grammarRules: [
@@ -372,7 +372,7 @@ export function detectQuantityScenarioFromSpanish(spokenText, num = null) {
 export function buildQuestionContext(
   num,
   contextMode,
-  { quantityScenarioId = '', excludedScenarioIds = [] } = {}
+  { quantityScenarioId = '', excludedScenarioIds = [], timeHour = null, timeMinute = null, forceAge = false } = {}
 ) {
   const baseEs = getSpanishNumber(num);
 
@@ -440,11 +440,28 @@ export function buildQuestionContext(
   }
 
   if (mode === 'time') {
-    const minute = num % 60;
-    const hour = (num % 12) + 1;
+    const minute = Number.isInteger(timeMinute) ? timeMinute : num % 60;
+    const hour = Number.isInteger(timeHour) ? timeHour : (num % 12) + 1;
     const hourEs = hour === 1 ? 'la una' : `las ${getSpanishNumber(hour)}`;
-    const minEs = minute === 0 ? 'en punto' : minute === 15 ? 'y cuarto' : minute === 30 ? 'y media' : `y ${getSpanishNumber(minute)}`;
-    const minAltEs = minute === 15 ? `${hourEs} y quince` : minute === 30 ? `${hourEs} y treinta` : '';
+    const nextHour = (hour % 12) + 1;
+    const nextHourEs = nextHour === 1 ? 'la una' : `las ${getSpanishNumber(nextHour)}`;
+    const minEs =
+      minute === 0
+        ? 'en punto'
+        : minute === 15
+          ? 'y cuarto'
+          : minute === 30
+            ? 'y media'
+            : minute === 45
+              ? 'y cuarenta y cinco'
+              : `y ${getSpanishNumber(minute)}`;
+    const altAnswersEs = [];
+    if (minute === 15) altAnswersEs.push(`${hourEs} y quince`);
+    if (minute === 30) altAnswersEs.push(`${hourEs} y treinta`);
+    if (minute === 45) {
+      altAnswersEs.push(`${nextHourEs} menos cuarto`);
+      altAnswersEs.push(`${nextHourEs} menos quince`);
+    }
     const fullEs = `${hourEs} ${minEs}`;
     const minDisplay = String(minute).padStart(2, '0');
     return {
@@ -454,22 +471,30 @@ export function buildQuestionContext(
       promptEn: `${hour}:${minDisplay}`,
       promptEs: fullEs,
       answerEs: fullEs,
-      altAnswersEs: minAltEs ? [minAltEs] : [],
+      altAnswersEs,
       answerEn: `${hour}:${minDisplay}`,
       spokenEs: hour === 1 ? `Es ${fullEs}` : `Son ${fullEs}`,
-      grammarNote: minute === 15 ? 'y cuarto = quarter past' : minute === 30 ? 'y media = half past' : ''
+      grammarNote:
+        minute === 15
+          ? 'y cuarto = quarter past'
+          : minute === 30
+            ? 'y media = half past'
+            : minute === 45
+              ? `Also accepted: ${nextHourEs} menos cuarto`
+              : ''
     };
   }
 
   // 'age' / counting quantities across 15 everyday scenarios with masculine & feminine agreement
-  const isQuantity =
-    Boolean(quantityScenarioId) ||
-    num === 0 ||
-    num === 1 ||
-    num % 2 === 0 ||
-    num === 21 ||
-    num === 51 ||
-    num === 81;
+  const isQuantity = forceAge
+    ? false
+    : Boolean(quantityScenarioId) ||
+      num === 0 ||
+      num === 1 ||
+      num % 2 === 0 ||
+      num === 21 ||
+      num === 51 ||
+      num === 81;
 
   if (isQuantity) {
     const excludedSet = new Set(Array.isArray(excludedScenarioIds) ? excludedScenarioIds : []);
@@ -611,6 +636,28 @@ export function getNumbersPoolForRange(rangeKey, { dueNumbers = [], reviewNumber
 
 export function getNumbersStageVocabRows(stageIndex, { counts, isProficientFn } = {}) {
   const stage = meta.stages?.[stageIndex];
+  if (!stage && Number(stageIndex) >= meta.stages.length) {
+    return buildNumbersExamDeck().map((deckEntry) => {
+      const ctx = buildQuestionContext(deckEntry.num, deckEntry.contextMode, {
+        quantityScenarioId: deckEntry.quantityScenarioId || '',
+        timeHour: deckEntry.timeHour ?? null,
+        timeMinute: deckEntry.timeMinute ?? null,
+        forceAge: Boolean(deckEntry.forceAge)
+      });
+      const isCoreNum = deckEntry.contextMode === 'bare' && deckEntry.num >= NUMBER_MIN && deckEntry.num <= NUMBER_MAX;
+      const entry = isCoreNum ? counts?.[deckEntry.num] : null;
+      const correct = Math.max(0, Number(entry?.correct) || 0);
+      const total = correct + Math.max(0, Number(entry?.incorrect) || 0);
+      return {
+        ...(isCoreNum ? { introKey: `num:${deckEntry.num}` } : {}),
+        es: deckEntry.contextMode === 'time' ? ctx.spokenEs : ctx.answerEs,
+        en: ctx.promptEn,
+        isProficient: isCoreNum && isProficientFn ? isProficientFn(entry) : false,
+        correct,
+        total
+      };
+    });
+  }
   const mode = stage?.contextMode || 'bare';
   if (mode === 'prices') {
     return [
@@ -711,6 +758,84 @@ export function getNumbersWordIntroDetails(itemOrNum, stageIndex, buildPronuncia
     pronunciation: buildPronunciationFn ? buildPronunciationFn(es) : '',
     tip
   };
+}
+
+const NUMBERS_EXAM_PRICES = [1, 5, 10, 15, 21, 25, 31, 50, 75, 100];
+const NUMBERS_EXAM_TIMES = [
+  { hour: 1, minute: 0 },
+  { hour: 1, minute: 15 },
+  { hour: 1, minute: 30 },
+  { hour: 2, minute: 0 },
+  { hour: 3, minute: 15 },
+  { hour: 4, minute: 30 },
+  { hour: 4, minute: 45 },
+  { hour: 8, minute: 20 },
+  { hour: 10, minute: 10 },
+  { hour: 12, minute: 0 }
+];
+const NUMBERS_EXAM_AGES = [18, 21, 30];
+const NUMBERS_EXAM_QUANTITY_NUMS = [1, 21, 2, 31, 2, 3, 5, 4, 21, 6, 3, 4, 2, 8, 5];
+const NUMBERS_EXAM_EXTENDED = [101, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 2000];
+
+export function buildNumbersExamDeck({ trashedWords = null } = {}) {
+  const isTrashedNum = (n) =>
+    trashedWords instanceof Set ? trashedWords.has(`num:${n}`) : false;
+  const deck = [];
+  // Stage 1: Core Numbers 0–100 (all 32 canonical numbers)
+  NUMBERS_STAGE_KEY_NUMS.forEach((n) => {
+    if (isTrashedNum(n)) return;
+    deck.push({
+      examKey: `numbers:bare:${n}`,
+      num: n,
+      contextMode: 'bare'
+    });
+  });
+  // Stage 2: Prices in Dollars
+  NUMBERS_EXAM_PRICES.forEach((n) => {
+    if (isTrashedNum(n)) return;
+    deck.push({
+      examKey: `numbers:prices:${n}`,
+      num: n,
+      contextMode: 'prices'
+    });
+  });
+  // Stage 3: Telling Time
+  NUMBERS_EXAM_TIMES.forEach(({ hour, minute }) => {
+    deck.push({
+      examKey: `numbers:time:${hour}:${String(minute).padStart(2, '0')}`,
+      num: hour,
+      contextMode: 'time',
+      timeHour: hour,
+      timeMinute: minute
+    });
+  });
+  // Stage 4: Age & All 15 Quantity Scenarios
+  NUMBERS_EXAM_AGES.forEach((n) => {
+    deck.push({
+      examKey: `numbers:age:${n}`,
+      num: n,
+      contextMode: 'age',
+      forceAge: true
+    });
+  });
+  QUANTITY_SCENARIOS.forEach((sc, idx) => {
+    const n = NUMBERS_EXAM_QUANTITY_NUMS[idx % NUMBERS_EXAM_QUANTITY_NUMS.length];
+    deck.push({
+      examKey: `numbers:qty:${sc.id}`,
+      num: n,
+      contextMode: 'age',
+      quantityScenarioId: sc.id
+    });
+  });
+  // Stage 5: Extended Numbers 100–2000
+  NUMBERS_EXAM_EXTENDED.forEach((n) => {
+    deck.push({
+      examKey: `numbers:ext:${n}`,
+      num: n,
+      contextMode: 'bare'
+    });
+  });
+  return deck;
 }
 
 export default {

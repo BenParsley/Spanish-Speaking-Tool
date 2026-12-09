@@ -70,7 +70,8 @@ export function isLocalScorerActive() {
   return (state.pronunciationEngine || 'local') === 'local';
 }
 
-export const MAX_SPEAK_ATTEMPTS_BEFORE_NEXT = 2;
+export const MAX_SPEAK_ATTEMPTS_BEFORE_NEXT = 3;
+export const EXAM_MAX_SPEAK_ATTEMPTS = 3;
 
 const VOICE_SKIP_COMMANDS = new Set([
   'skip',
@@ -153,15 +154,60 @@ const VOICE_PAUSE_COMMANDS = new Set([
   'detener'
 ]);
 
+const VOICE_SPEAK_COMMANDS = new Set([
+  'speak',
+  'speak it',
+  'say it',
+  'pronounce',
+  'pronounce it',
+  'habla'
+]);
+
+const VOICE_SPEAK_SLOWLY_COMMANDS = new Set([
+  'speak slowly',
+  'speak slow',
+  'say it slowly',
+  'pronounce slowly',
+  'habla despacio',
+  'habla lento'
+]);
+
+const VOICE_EXAM_CORRECT_COMMANDS = new Set([
+  'correct',
+  'mark correct'
+]);
+
+const VOICE_OVERRIDE_YES = new Set([
+  'yes',
+  'yeah',
+  'yep',
+  'yup',
+  'correct',
+  'si',
+  'sí',
+  'see',
+  'yes mark correct',
+  'mark correct',
+  'override'
+]);
+
+const VOICE_OVERRIDE_NO = new Set([
+  'no',
+  'nope',
+  'nah',
+  'incorrect',
+  'no keep incorrect',
+  'keep incorrect'
+]);
+
 const VOICE_COMMAND_TABLE = [
   ['skip', VOICE_SKIP_COMMANDS],
-  ['repeat', VOICE_REPEAT_COMMANDS],
-  ['hear_slow', VOICE_HEAR_SLOW_COMMANDS],
+  ['speak_slowly', VOICE_SPEAK_SLOWLY_COMMANDS],
+  ['speak', VOICE_SPEAK_COMMANDS],
   ['word_by_word', VOICE_WORD_BY_WORD_COMMANDS],
   ['retry', VOICE_RETRY_COMMANDS],
   ['next', VOICE_NEXT_COMMANDS],
-  ['cancel', VOICE_CANCEL_COMMANDS],
-  ['pause', VOICE_PAUSE_COMMANDS]
+  ['cancel', VOICE_CANCEL_COMMANDS]
 ];
 
 export const PANAMA_SOUND_TIPS = {
@@ -205,6 +251,41 @@ function cleanCommandPhrase(raw) {
     .replace(/[¿?¡!.,;:()'"-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function isVoiceExamCorrectCommand(heardText, expectedEs = '', altCandidates = []) {
+  const clean = cleanCommandPhrase(heardText);
+  if (!clean) return false;
+  const checkList = [expectedEs, ...(Array.isArray(altCandidates) ? altCandidates : [])];
+  for (const cand of checkList) {
+    const cleanCand = cleanCommandPhrase(cand);
+    if (cleanCand && clean === cleanCand) return false;
+  }
+  return VOICE_EXAM_CORRECT_COMMANDS.has(clean);
+}
+
+export function detectOverrideYesNo(heardText) {
+  const clean = cleanCommandPhrase(heardText);
+  if (!clean) return null;
+  if (VOICE_OVERRIDE_YES.has(clean)) return 'override_yes';
+  if (VOICE_OVERRIDE_NO.has(clean)) return 'override_no';
+  const words = clean.split(' ').filter(Boolean);
+  if (words.length <= 3) {
+    if (
+      words.includes('yes') ||
+      words.includes('yeah') ||
+      words.includes('yep') ||
+      words.includes('sí') ||
+      words.includes('si') ||
+      words.includes('see')
+    ) {
+      return 'override_yes';
+    }
+    if (words.includes('no') || words.includes('nope') || words.includes('nah')) {
+      return 'override_no';
+    }
+  }
+  return null;
 }
 
 export function detectVoiceCommand(heardText, expectedEs = '', altCandidates = []) {
@@ -581,9 +662,10 @@ function startVoiceMeter(stream, fillEl, isQuestion = false, vadOpts = {}) {
   const analyser = attachAnalyserForStream(stream);
   const data = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
 
-  const isHandsFreeActive = Boolean(isQuestion && (vadOpts.handsFree || voiceHooks.isHandsFreeRunning()));
-  const useVad = Boolean(isQuestion && isHandsFreeActive);
   const purpose = vadOpts.purpose || 'answer';
+  const isHandsFreeActive = Boolean(isQuestion && (vadOpts.handsFree || voiceHooks.isHandsFreeRunning()));
+  // Do not run VAD timeout/sounds during Yes/No override prompts — continuous browser STT handles them silently
+  const useVad = Boolean(isQuestion && isHandsFreeActive && purpose !== 'override');
   const expectedWordCount = Math.max(1, Number(vadOpts.expectedWordCount) || 1);
 
   const readRms = () => {
@@ -602,14 +684,15 @@ function startVoiceMeter(stream, fillEl, isQuestion = false, vadOpts = {}) {
 
   if (useVad) {
     const startMs = performance.now();
-    const calibrationMs = 240;
-    const baseSilenceMs = 1300;
-    const effectiveSilenceMs = baseSilenceMs + (purpose === 'answer' && expectedWordCount >= 5 ? 300 : 0);
+    const calibrationMs = 260;
+    const baseSilenceMs = purpose === 'override' ? 1100 : 1650;
+    const effectiveSilenceMs = baseSilenceMs + (purpose === 'answer' && expectedWordCount >= 5 ? 350 : 0);
     const noSpeechTimeoutMs =
       typeof voiceCaptureState.testNoSpeechTimeoutMs === 'number' && voiceCaptureState.testNoSpeechTimeoutMs > 0
         ? voiceCaptureState.testNoSpeechTimeoutMs
-        : (purpose === 'command' ? 5000 : 8000);
+        : (purpose === 'command' || purpose === 'override' ? 6000 : 8000);
     const maxUtteranceMs = 12000;
+    const requiredOnsetMs = purpose === 'override' ? 140 : 220;
 
     let noiseFloor = 0.006;
     let calibSum = 0;
@@ -667,12 +750,14 @@ function startVoiceMeter(stream, fillEl, isQuestion = false, vadOpts = {}) {
         const hasLiveSttText =
           purpose === 'answer' &&
           Boolean(answerInputEl && answerInputEl.value.trim().length > 0 && elapsed >= calibrationMs);
-        if (rms >= onsetThreshold) {
-          speechAccumMs += dt;
-        } else {
-          speechAccumMs = Math.max(0, speechAccumMs - dt * 0.6);
+        if (calibrated) {
+          if (rms >= onsetThreshold) {
+            speechAccumMs += dt;
+          } else {
+            speechAccumMs = Math.max(0, speechAccumMs - dt * 0.6);
+          }
         }
-        if (speechAccumMs >= 160 || hasLiveSttText) {
+        if ((calibrated && speechAccumMs >= requiredOnsetMs) || hasLiveSttText) {
           vadHeardSpeech = true;
           voiceCaptureState.vadHeardSpeech = true;
           vadSilenceStart = 0;
@@ -880,6 +965,30 @@ function dispatchBrowserAutoSubmit({ purpose = 'answer', handsFree = false } = {
     const rawText = String(answerInputEl?.value || '').trim();
     const candidates = [rawText, ...(voiceCaptureState.questionAlternatives || [])].filter(Boolean);
 
+    if (purpose === 'override') {
+      for (const cand of candidates) {
+        const yn = detectOverrideYesNo(cand);
+        if (yn) {
+          logSpeechEvent('COMMAND', `Browser STT override choice "${yn}" detected (heard="${cand}").`);
+          if (typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
+            voiceHooks.onHandsFreeVoiceCommand(yn, { heard: cand, expectedEs });
+          }
+          return;
+        }
+        const cmd = detectVoiceCommand(cand, '__hf_command__', []);
+        if (cmd === 'pause') {
+          if (typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
+            voiceHooks.onHandsFreeVoiceCommand(cmd, { heard: cand, expectedEs });
+          }
+          return;
+        }
+      }
+      if (typeof voiceHooks.onHandsFreeNoSpeech === 'function') {
+        voiceHooks.onHandsFreeNoSpeech({ purpose: 'override' });
+      }
+      return;
+    }
+
     for (const cand of candidates) {
       const cmd = detectVoiceCommand(cand, expectedEs, altList);
       if (cmd) {
@@ -967,7 +1076,7 @@ export function stopActiveVoiceCapture({ fromVad = false, cancelQuietly = false 
     if (wasPurpose === 'answer') {
       markQuestionAudioSpoken();
     }
-    if (!isLocalScorerActive() && (fromVad || wasHandsFree)) {
+    if ((!isLocalScorerActive() || wasPurpose === 'override') && (fromVad || wasHandsFree)) {
       dispatchBrowserAutoSubmit({ purpose: wasPurpose, handsFree: wasHandsFree });
     }
   }
@@ -980,6 +1089,11 @@ export function syncNextQuestionButtonUI() {
     skipBtnEl.classList.toggle('hidden', Boolean(state.practiceMode));
     skipBtnEl.disabled = Boolean(state.answered);
   }
+  const markCorrectBtnEl = document.getElementById('mark-correct-btn');
+  if (markCorrectBtnEl) {
+    markCorrectBtnEl.classList.toggle('hidden', Boolean(state.practiceMode));
+    markCorrectBtnEl.disabled = Boolean(state.answered);
+  }
   if (!hintBtnEl) return;
   if (state.practiceMode) {
     hintBtnEl.disabled = false;
@@ -989,24 +1103,21 @@ export function syncNextQuestionButtonUI() {
     return;
   }
   const isHardExam = Boolean(
-    typeof voiceHooks.isHardTopicExamActive === 'function' && voiceHooks.isHardTopicExamActive()
+    !state.recapDrillActive &&
+    !state.revisionDrillActive &&
+    !state.weakDrillActive &&
+    !state.polishDrillActive &&
+    typeof voiceHooks.isHardTopicExamActive === 'function' &&
+    voiceHooks.isHardTopicExamActive()
   );
-  const maxAttempts = isHardExam ? 1 : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
+  const maxAttempts = isHardExam ? EXAM_MAX_SPEAK_ATTEMPTS : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
   const attempts = Math.max(0, Number(voiceCaptureState.attemptCount) || 0);
-  const labelPrefix = isHardExam
-    ? 'Exam'
-    : voiceCaptureState.retryRoundUsed
-      ? 'Retry'
-      : 'Attempts';
+  const labelPrefix = isHardExam ? 'Exam' : 'Attempts';
   hintBtnEl.disabled = true;
-  hintBtnEl.textContent = isHardExam
-    ? `Exam · 1 Try`
-    : `${labelPrefix} ${Math.min(attempts, maxAttempts)}/${maxAttempts}`;
+  hintBtnEl.textContent = `${labelPrefix} ${Math.min(attempts, maxAttempts)}/${maxAttempts}`;
   hintBtnEl.title = isHardExam
-    ? 'Hard Topic Exam — 1 attempt per question, no retries'
-    : voiceCaptureState.retryRoundUsed
-      ? `Final retry round — speak the word correctly within ${maxAttempts} tries`
-      : `Speak the word correctly — after ${maxAttempts} incorrect attempts you can review or try again`;
+    ? `Topic Exam — ${maxAttempts} attempts per question; answer stays hidden on first miss`
+    : `Speak the word correctly — after ${maxAttempts} incorrect attempts you can review the answer and confirm`;
   hintBtnEl.classList.remove('is-next-ready');
 }
 
@@ -1157,7 +1268,8 @@ export async function startVoiceCapture(
   target,
   { handsFree = false, usePersistent = false, purpose = 'answer', expectedWordCount = 1 } = {}
 ) {
-  const isCommandCapture = target === 'question' && purpose === 'command';
+  const isCommandCapture = target === 'question' && (purpose === 'command' || purpose === 'override');
+  const effectivePurpose = target === 'question' ? (purpose === 'override' ? 'override' : isCommandCapture ? 'command' : 'answer') : 'test';
   if (voiceCaptureState.activeMode === target) {
     stopActiveVoiceCapture();
     return;
@@ -1202,7 +1314,7 @@ export async function startVoiceCapture(
     target,
     purpose,
     handsFree: Boolean(handsFree),
-    engine: isLocalScorerActive() ? 'local' : 'browser',
+    engine: effectivePurpose === 'override' ? 'browser-stt-only' : (isLocalScorerActive() ? 'local' : 'browser'),
     selectedMicDeviceId: state.micDeviceId || '(default)',
     expectedEs: target === 'question' && !isCommandCapture ? voiceHooks.getSpokenText() : null
   });
@@ -1259,7 +1371,7 @@ export async function startVoiceCapture(
 
   refreshMicDeviceList();
   voiceCaptureState.activeMode = target;
-  voiceCaptureState.capturePurpose = isCommandCapture ? 'command' : 'answer';
+  voiceCaptureState.capturePurpose = effectivePurpose;
   voiceCaptureState.captureHandsFree = Boolean(handsFree || voiceHooks.isHandsFreeRunning());
   voiceCaptureState.stream = stream;
   voiceCaptureState.chunks = [];
@@ -1282,7 +1394,7 @@ export async function startVoiceCapture(
     }
     startVoiceMeter(stream, voiceMeterFillEl, true, {
       handsFree: Boolean(handsFree || voiceHooks.isHandsFreeRunning()),
-      purpose: isCommandCapture ? 'command' : 'answer',
+      purpose: effectivePurpose,
       expectedWordCount
     });
   } else {
@@ -1299,7 +1411,8 @@ export async function startVoiceCapture(
     }, 6000);
   }
 
-  if (typeof MediaRecorder !== 'undefined') {
+  // Skip MediaRecorder for Yes/No override prompts — lightweight browser STT handles them directly without AI models
+  if (typeof MediaRecorder !== 'undefined' && effectivePurpose !== 'override') {
     try {
       const recorder = new MediaRecorder(stream);
       const localChunks = [];
@@ -1340,7 +1453,7 @@ export async function startVoiceCapture(
         });
         if (target === 'question') {
           if (isCommandCapture) {
-            resolveHandsFreeVoiceChoiceFromAudio(blob);
+            resolveHandsFreeVoiceChoiceFromAudio(blob, { purpose: effectivePurpose });
             return;
           }
           voiceCaptureState.questionAudioBlob = blob;
@@ -1523,6 +1636,20 @@ export async function startVoiceCapture(
             });
             if (mergedAlts.length > 0) {
               voiceCaptureState.questionAlternatives = mergedAlts;
+              if (effectivePurpose === 'override') {
+                for (const cand of mergedAlts) {
+                  const yn = detectOverrideYesNo(cand);
+                  if (yn) {
+                    voiceCaptureState.cancelPendingRecording = true;
+                    stopActiveVoiceCapture({ cancelQuietly: true });
+                    logSpeechEvent('COMMAND', `Browser STT override "${yn}" matched immediately ("${cand}") — AI models bypassed.`);
+                    if (typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
+                      voiceHooks.onHandsFreeVoiceCommand(yn, { heard: cand, expectedEs: voiceHooks.getSpokenText() });
+                    }
+                    return;
+                  }
+                }
+              }
             }
           } else if (micTestStatusEl && displayTranscript) {
             micTestStatusEl.textContent = `Heard: "${displayTranscript}"`;
@@ -1610,14 +1737,24 @@ export async function startVoiceCapture(
   }
 }
 
-async function resolveHandsFreeVoiceChoiceFromAudio(audioBlob) {
+async function resolveHandsFreeVoiceChoiceFromAudio(audioBlob, { purpose = 'command' } = {}) {
   const expectedEs = voiceHooks.getSpokenText();
   const browserAlts = Array.isArray(voiceCaptureState.questionAlternatives)
     ? voiceCaptureState.questionAlternatives
     : [];
   for (const cand of browserAlts) {
+    if (purpose === 'override') {
+      const yn = detectOverrideYesNo(cand);
+      if (yn) {
+        logSpeechEvent('COMMAND', `Hands-Free override "${yn}" matched via Browser STT ("${cand}").`);
+        if (typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
+          voiceHooks.onHandsFreeVoiceCommand(yn, { heard: cand, expectedEs });
+        }
+        return;
+      }
+    }
     const cmd = detectVoiceCommand(cand, '__hf_command__', []);
-    if (cmd) {
+    if (cmd && (purpose !== 'override' || cmd === 'pause')) {
       logSpeechEvent('COMMAND', `Hands-Free voice choice "${cmd}" matched via Browser STT ("${cand}").`);
       if (typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
         voiceHooks.onHandsFreeVoiceCommand(cmd, { heard: cand, expectedEs });
@@ -1625,9 +1762,9 @@ async function resolveHandsFreeVoiceChoiceFromAudio(audioBlob) {
       return;
     }
   }
-  if (!isLocalScorerActive() || !audioBlob || audioBlob.size < 400) {
+  if (purpose === 'override' || !isLocalScorerActive() || !audioBlob || audioBlob.size < 400) {
     if (typeof voiceHooks.onHandsFreeNoSpeech === 'function') {
-      voiceHooks.onHandsFreeNoSpeech({ purpose: 'command' });
+      voiceHooks.onHandsFreeNoSpeech({ purpose });
     }
     return;
   }
@@ -1646,8 +1783,16 @@ async function resolveHandsFreeVoiceChoiceFromAudio(audioBlob) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const parsed = await res.json();
     const heard = String(parsed.heard || '').trim();
+    if (purpose === 'override') {
+      const yn = detectOverrideYesNo(heard);
+      if (yn && typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
+        logSpeechEvent('COMMAND', `Hands-Free override "${yn}" matched via Local Scorer ("${heard}").`);
+        voiceHooks.onHandsFreeVoiceCommand(yn, { heard, expectedEs });
+        return;
+      }
+    }
     const cmd = parsed.voiceCommand || detectVoiceCommand(heard, '__hf_command__', []);
-    if (cmd && typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
+    if (cmd && (purpose !== 'override' || cmd === 'pause') && typeof voiceHooks.onHandsFreeVoiceCommand === 'function') {
       logSpeechEvent('COMMAND', `Hands-Free voice choice "${cmd}" matched via Local Scorer ("${heard}").`);
       voiceHooks.onHandsFreeVoiceCommand(cmd, { heard, expectedEs });
       return;
@@ -1656,7 +1801,7 @@ async function resolveHandsFreeVoiceChoiceFromAudio(audioBlob) {
     logSpeechEvent('COMMAND', `Hands-Free voice choice error: ${err?.message || err}`, null, 'warn');
   }
   if (typeof voiceHooks.onHandsFreeNoSpeech === 'function') {
-    voiceHooks.onHandsFreeNoSpeech({ purpose: 'command' });
+    voiceHooks.onHandsFreeNoSpeech({ purpose });
   }
 }
 
@@ -2173,9 +2318,26 @@ export function commitLocalPronunciationResult() {
     extensionRating,
     panamaNormalization
   } = result;
+  const isHardExamCheck = Boolean(
+    !state.recapDrillActive &&
+    !state.revisionDrillActive &&
+    !state.weakDrillActive &&
+    !state.polishDrillActive &&
+    typeof voiceHooks.isHardTopicExamActive === 'function' &&
+    voiceHooks.isHardTopicExamActive()
+  );
+  const hideExamAttempt1Answer = Boolean(
+    isHardExamCheck &&
+    !isCorrect &&
+    !skipped &&
+    !voiceCommand &&
+    voiceCaptureState.attemptCount < EXAM_MAX_SPEAK_ATTEMPTS - 1
+  );
+  const hideSpellingForCommand = Boolean(voiceCommand && voiceCommand !== 'skip');
+
   // Word-spaced phoneme breakdown with green (correct) / red (incorrect) underlines
   if (pronunciationPhonemeStripEl) {
-    if (!wrongWord && Array.isArray(charDetails) && charDetails.length > 0) {
+    if (!hideExamAttempt1Answer && !hideSpellingForCommand && !wrongWord && Array.isArray(charDetails) && charDetails.length > 0) {
       pronunciationPhonemeStripEl.innerHTML = renderPronunciationWordStripHTML(charDetails);
       pronunciationPhonemeStripEl.classList.remove('hidden');
     } else {
@@ -2190,8 +2352,12 @@ export function commitLocalPronunciationResult() {
       URL.revokeObjectURL(voiceCaptureState.lastSubmittedAudioUrl);
     }
     voiceCaptureState.lastSubmittedAudioUrl = URL.createObjectURL(audioBlob);
-    if (playMyAudioBtn) playMyAudioBtn.classList.remove('hidden');
-    postSpeakActionsEl.classList.remove('hidden');
+    if (hideExamAttempt1Answer || hideSpellingForCommand) {
+      postSpeakActionsEl.classList.add('hidden');
+    } else {
+      if (playMyAudioBtn) playMyAudioBtn.classList.remove('hidden');
+      postSpeakActionsEl.classList.remove('hidden');
+    }
   }
 
   // Mic gain / clipping quality warning (only warn on genuine sustained clipping or very quiet input)
@@ -2291,6 +2457,54 @@ export function commitLocalPronunciationResult() {
     }
     speakSpanish(targetSpoken);
     voiceHooks.onStartFeedbackProgressBar(false);
+    return;
+  }
+
+  // In Exam mode: allow saying "correct" to submit a correct answer directly
+  const browserSttAlts = Array.isArray(voiceCaptureState.questionAlternatives)
+    ? voiceCaptureState.questionAlternatives
+    : [];
+  const examVoiceCorrect = Boolean(
+    isHardExamCheck &&
+    !state.practiceMode &&
+    (isVoiceExamCorrectCommand(heard, expectedEs) ||
+      browserSttAlts.some((cand) => isVoiceExamCorrectCommand(cand, expectedEs)))
+  );
+  if (examVoiceCorrect) {
+    const targetSpoken = expectedEs || voiceHooks.getSpokenText();
+    state.answered = true;
+    if (answerInputEl) answerInputEl.disabled = true;
+    if (micBtn) {
+      micBtn.disabled = true;
+      micBtn.classList.remove('is-submit', 'is-recording');
+    }
+    if (voiceRedoBtn) voiceRedoBtn.disabled = true;
+    syncNextQuestionButtonUI();
+
+    voiceHooks.onRecordOutcome(true, {
+      overriddenByUser: true,
+      examVoiceCorrect: true,
+      heard,
+      scoredTargetEs: targetSpoken
+    });
+    voiceHooks.onPlayCorrectSound();
+    logSpeechEvent(
+      'COMMIT',
+      `Exam voice command "correct" detected (heard="${heard}") — marking "${targetSpoken}" as CORRECT.`,
+      { engine: 'local', isCorrect: true, examVoiceCorrect: true, heard, expectedEs: targetSpoken },
+      'ok'
+    );
+
+    if (inputShellEl) {
+      inputShellEl.classList.remove('has-spoken-audio', 'is-recording', 'incorrect');
+      inputShellEl.classList.add('correct');
+    }
+    if (typeAnswerFeedbackEl) {
+      typeAnswerFeedbackEl.textContent = `Correct — "${targetSpoken}"`;
+      typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-incorrect', 'is-warning', 'is-transcript');
+      typeAnswerFeedbackEl.classList.add('is-correct');
+    }
+    voiceHooks.onStartFeedbackProgressBar(true);
     return;
   }
 
@@ -2518,12 +2732,17 @@ export function commitLocalPronunciationResult() {
   voiceHooks.onPlayIncorrectSound();
 
   const isHardExam = Boolean(
-    typeof voiceHooks.isHardTopicExamActive === 'function' && voiceHooks.isHardTopicExamActive()
+    !state.recapDrillActive &&
+    !state.revisionDrillActive &&
+    !state.weakDrillActive &&
+    !state.polishDrillActive &&
+    typeof voiceHooks.isHardTopicExamActive === 'function' &&
+    voiceHooks.isHardTopicExamActive()
   );
-  const maxAttempts = isHardExam ? 1 : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
+  const maxAttempts = isHardExam ? EXAM_MAX_SPEAK_ATTEMPTS : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
   const attemptNum = voiceCaptureState.attemptCount;
   const reachedMaxAttempts = attemptNum >= maxAttempts;
-  const roundPrefix = isHardExam ? 'Exam' : voiceCaptureState.retryRoundUsed ? 'Retry' : 'Attempt';
+  const roundPrefix = isHardExam ? 'Exam' : 'Attempt';
 
   if (reachedMaxAttempts) {
     state.answered = true;
@@ -2535,25 +2754,14 @@ export function commitLocalPronunciationResult() {
     if (voiceRedoBtn) voiceRedoBtn.disabled = true;
     syncNextQuestionButtonUI();
 
-    const canRetry = !isHardExam && !voiceCaptureState.retryRoundUsed;
-    if (canRetry) {
-      voiceCaptureState.pendingIncorrectCommit = true;
-    } else {
-      voiceCaptureState.pendingIncorrectCommit = false;
-      voiceHooks.onRecordOutcome(false, {
-        pronunciationScore: score,
-        pronunciationAlreadyRecorded: recordedPronSample,
-        weakChars,
-        charDetails: baseOnlyRated ? (baseCharDetails || charDetails) : charDetails,
-        extensionIncluded: Boolean(extensionIncluded),
-        extensionRating,
-        extensionPronunciationAlreadyRecorded: Boolean(recordedPronSample && extensionRating)
-      });
-    }
+    const canRetry = false;
+    const canOverrideAI = true;
+    // Defer committing the incorrect outcome until the user confirms Yes or No
+    voiceCaptureState.pendingIncorrectCommit = true;
 
     logSpeechEvent(
       'COMMIT',
-      `Speaking ${roundPrefix.toLowerCase()} ${attemptNum}/${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT}: INCORRECT (showing Incorrect Screen, canRetry=${canRetry}) · score=${score}/100 · target="${expectedEs}" · heard="${heard}"`,
+      `Speaking ${roundPrefix.toLowerCase()} ${attemptNum}/${maxAttempts}: INCORRECT (showing Incorrect Screen with Yes/No confirmation) · score=${score}/100 · target="${expectedEs}" · heard="${heard}"`,
       {
         engine: 'local',
         isCorrect: false,
@@ -2568,6 +2776,7 @@ export function commitLocalPronunciationResult() {
         attemptCount: attemptNum,
         retryRoundUsed: voiceCaptureState.retryRoundUsed,
         canRetry,
+        canOverrideAI,
         showIncorrectScreen: true
       },
       'warn'
@@ -2583,6 +2792,7 @@ export function commitLocalPronunciationResult() {
       tipText,
       charDetails,
       canRetry,
+      canOverrideAI,
       retryRoundUsed: voiceCaptureState.retryRoundUsed,
       hasRecordedAudio: Boolean(voiceCaptureState.lastSubmittedAudioUrl)
     });
@@ -2590,6 +2800,7 @@ export function commitLocalPronunciationResult() {
       voiceHooks.onHandsFreeIncorrectScreen({
         expectedEs: targetSpoken,
         canRetry,
+        canOverrideAI,
         retryRoundUsed: voiceCaptureState.retryRoundUsed,
         wrongWord,
         score
@@ -2602,7 +2813,7 @@ export function commitLocalPronunciationResult() {
 
   logSpeechEvent(
     'ATTEMPT',
-    `Speaking ${roundPrefix.toLowerCase()} ${attemptNum}/${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT}: INCORRECT · score=${score}/100 · target="${expectedEs}" · heard="${heard}"`,
+    `Speaking ${roundPrefix.toLowerCase()} ${attemptNum}/${maxAttempts}: INCORRECT · score=${score}/100 · target="${expectedEs}" · heard="${heard}"`,
     {
       engine: 'local',
       isCorrect: false,
@@ -2616,7 +2827,7 @@ export function commitLocalPronunciationResult() {
       tipText,
       attemptCount: attemptNum,
       retryRoundUsed: voiceCaptureState.retryRoundUsed,
-      remainingAttempts: MAX_SPEAK_ATTEMPTS_BEFORE_NEXT - attemptNum
+      remainingAttempts: maxAttempts - attemptNum
     },
     'warn'
   );
@@ -2638,8 +2849,11 @@ export function commitLocalPronunciationResult() {
   syncNextQuestionButtonUI();
 
   if (typeAnswerFeedbackEl) {
-    const attemptTag = `${roundPrefix} ${attemptNum}/${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT}`;
-    if (wrongWord) {
+    const attemptTag = `${roundPrefix} ${attemptNum}/${maxAttempts}`;
+    if (isHardExam) {
+      const rem = Math.max(0, maxAttempts - attemptNum);
+      typeAnswerFeedbackEl.textContent = `${attemptTag} · Incorrect — try again! (${rem} ${rem === 1 ? 'attempt' : 'attempts'} remaining)`;
+    } else if (wrongWord) {
       const heardPart = heardTranslation
         ? `You said: "${heardTranslation}"`
         : 'Wrong word';
@@ -2657,9 +2871,10 @@ export function commitLocalPronunciationResult() {
     voiceHooks.onHandsFreeAttempt1Fail({
       expectedEs: targetAttempt1Es,
       score,
-      wrongWord
+      wrongWord,
+      hideAnswer: isHardExam
     });
-  } else {
+  } else if (!isHardExam) {
     speakSpanish(targetAttempt1Es);
   }
 }

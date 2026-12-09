@@ -16,7 +16,7 @@ import {
   isItemMastered,
   normalizeSeenSkills
 } from './tracking-schema.js';
-import { getActiveSkillPillars, getQuestionSkillBucket, state } from './state.js';
+import { getActiveSkillPillars, getQuestionSkillBucket, isWordTrashed, state } from './state.js';
 import { normalizePhraseEnglish, normalizePhraseSpanish } from './utils.js';
 
 export const SRS_INTERVALS_DAYS = [0.002, 0.01, 0.04, 0.25, 1, 2.5, 6, 14];
@@ -260,15 +260,23 @@ export function getWeakItemsForCategory(catId = state.activeCategory) {
 }
 
 export function getPoolForPhraseCategory(catId, rangeKey) {
-  const catItems = getItemsForCategory(catId);
-  if (catItems.length === 0) return [];
+  const allCatItems = getItemsForCategory(catId);
+  if (allCatItems.length === 0) return [];
+  const untrashedCatItems = allCatItems.filter((item) => !isWordTrashed(item.id));
+  const catItems = untrashedCatItems.length > 0 ? untrashedCatItems : allCatItems;
+
+  const filterUntrashed = (items) => {
+    const clean = items.filter((item) => !isWordTrashed(item.id));
+    return clean.length > 0 ? clean : catItems;
+  };
 
   const filterBlocked = (items) => {
+    const clean = filterUntrashed(items);
     const now = Date.now();
-    const unblocked = items.filter(
+    const unblocked = clean.filter(
       (item) => !isItemBlocked(state.phraseCounts && state.phraseCounts[item.id], now)
     );
-    return unblocked.length > 0 ? unblocked : items;
+    return unblocked.length > 0 ? unblocked : clean;
   };
 
   if (state.polishDrillActive) {
@@ -283,7 +291,9 @@ export function getPoolForPhraseCategory(catId, rangeKey) {
 
   if (rangeKey === 'srs') {
     const dueIds = getDueSrsPhraseIds(catId);
-    const dueItems = dueIds.map((id) => getPhraseItemById(id)).filter(Boolean);
+    const dueItems = dueIds
+      .map((id) => getPhraseItemById(id))
+      .filter((it) => Boolean(it) && !isWordTrashed(it.id));
     if (dueItems.length > 0) return filterBlocked(dueItems);
   }
 
@@ -299,7 +309,7 @@ export function getPoolForPhraseCategory(catId, rangeKey) {
     if (stage?.isExam) {
       return catItems;
     }
-    const stageItems = getItemsForStage(catId, stageIdx);
+    const stageItems = getItemsForStage(catId, stageIdx).filter((item) => !isWordTrashed(item.id));
     if (stageItems.length > 0) return filterBlocked(stageItems);
   }
 
@@ -308,17 +318,19 @@ export function getPoolForPhraseCategory(catId, rangeKey) {
 
 export function getPoolForRange(rangeKey) {
   if (state.polishDrillActive) {
-    const polishNums = getPolishItemsForCategory('numbers');
+    const polishNums = getPolishItemsForCategory('numbers').filter((n) => !isWordTrashed(`num:${n}`));
     if (polishNums.length > 0) return polishNums;
   }
   if (state.weakDrillActive) {
-    const weakNums = getWeakItemsForCategory('numbers');
+    const weakNums = getWeakItemsForCategory('numbers').filter((n) => !isWordTrashed(`num:${n}`));
     if (weakNums.length > 0) return weakNums;
   }
-  const pool = getNumbersPoolForRange(rangeKey, {
+  const rawPool = getNumbersPoolForRange(rangeKey, {
     dueNumbers: rangeKey === 'srs' ? getDueSrsNumbers() : [],
     reviewNumbers: rangeKey === 'mistakes' ? Array.from(state.reviewSet) : []
   });
+  const untrashedPool = rawPool.filter((n) => !isWordTrashed(`num:${n}`));
+  const pool = untrashedPool.length > 0 ? untrashedPool : rawPool;
   const now = Date.now();
   const unblocked = pool.filter((n) => !isItemBlocked(state.counts && state.counts[n], now));
   return unblocked.length > 0 ? unblocked : pool;

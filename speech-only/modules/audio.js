@@ -550,6 +550,31 @@ export function playAchievementFanfare() {
   });
 }
 
+export function playConfidenceGrownSound() {
+  if (state.sfxVolume <= 0) return;
+  const ctx = getSfxContext();
+  if (!ctx) return;
+  // Unique warm rising harp-bell bloom (D4 -> A4 -> C#5 -> F#5 -> A5 -> D6)
+  const chord = [
+    { freq: 293.66, type: 'sine', delay: 0.0, duration: 0.55, gain: 0.12 },
+    { freq: 440.0, type: 'triangle', delay: 0.07, duration: 0.48, gain: 0.11 },
+    { freq: 554.37, type: 'sine', delay: 0.14, duration: 0.46, gain: 0.12 },
+    { freq: 739.99, type: 'triangle', delay: 0.21, duration: 0.52, gain: 0.13 },
+    { freq: 880.0, type: 'sine', delay: 0.28, duration: 0.6, gain: 0.12 },
+    { freq: 1174.66, type: 'sine', delay: 0.35, duration: 0.78, gain: 0.15 }
+  ];
+  chord.forEach((n) => {
+    scheduleSfxTone(ctx, {
+      type: n.type,
+      freq: n.freq,
+      delay: n.delay,
+      duration: n.duration,
+      gain: n.gain,
+      filterFreq: 2600
+    });
+  });
+}
+
 export function playListeningReadyChime() {
   if (state.sfxVolume <= 0) return;
   const ctx = getSfxContext();

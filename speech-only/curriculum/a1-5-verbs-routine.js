@@ -3,7 +3,7 @@ export const meta = {
   a1Code: 'A1.5',
   label: 'A1.5 Verbs & Routine',
   active: true,
-  subtitle: 'Unit 5/8 · Present tense verbs, daily routines, and GUSTAR.',
+  subtitle: 'Unit 5/10 · Present tense verbs, daily routines, and GUSTAR.',
   description: 'Regular -AR/-ER/-IR verbs, core irregulars, reflexives, and GUSTAR.',
   grammarTitle: 'Unit 5 Grammar Notes',
   grammarRules: [

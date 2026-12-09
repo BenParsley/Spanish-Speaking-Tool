@@ -21,7 +21,13 @@ import {
   updateSrsForNumber,
   updateSrsForPhraseItem
 } from './srs.js';
-import { getQuestionSkillBucket, isTrackingDisabled, savePersistedData, state } from './state.js';
+import {
+  getQuestionSkillBucket,
+  isTrackingDisabled,
+  restoreWordToRecapIfDismissed,
+  savePersistedData,
+  state
+} from './state.js';
 import { getTodayActiveSeconds, markStudyActivity } from './study-timer.js';
 import {
   DAILY_CORRECT_GOAL,
@@ -911,6 +917,9 @@ export function recordOutcome(
         pronunciationNeedsImprovement,
         pronunciationAlreadyRecorded
       });
+      if (!isCorrect && !state.recapDrillActive) {
+        restoreWordToRecapIfDismissed(`num:${state.currentNum}`);
+      }
     } else if (isCorrect) {
       state.totalCorrect += 1;
       state.streak += 1;
@@ -938,6 +947,9 @@ export function recordOutcome(
         pronunciationNeedsImprovement,
         pronunciationAlreadyRecorded
       });
+      if (!isCorrect && !state.recapDrillActive) {
+        restoreWordToRecapIfDismissed(activeItem.id);
+      }
     }
   }
 
@@ -968,7 +980,9 @@ export function recordOutcome(
     });
   }
 
-  trackingHooks.onUpdateProgression(isCorrect);
+  if (!state.recapDrillActive) {
+    trackingHooks.onUpdateProgression(isCorrect);
+  }
   trackingHooks.onEvaluateAchievements({
     isCorrect,
     pronunciationScore,

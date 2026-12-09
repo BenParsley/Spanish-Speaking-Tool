@@ -3,7 +3,7 @@ export const meta = {
   a1Code: 'A1.7',
   label: 'A1.7 City & Transit',
   active: true,
-  subtitle: 'Unit 7/8 · Places, directions, taxis, Metro, and hotels.',
+  subtitle: 'Unit 7/10 · Places, directions, taxis, Metro, and hotels.',
   description: 'Street directions, public transit, taxis, and hotel check-in.',
   grammarTitle: 'Unit 7 Grammar Notes',
   grammarRules: [

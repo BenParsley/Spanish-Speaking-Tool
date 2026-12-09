@@ -3,7 +3,7 @@ export const meta = {
   a1Code: 'A1.2',
   label: 'A1.2 Identity & Ser',
   active: true,
-  subtitle: 'Unit 2/8 · Pronouns, names, SER (to be), gender, articles, and jobs.',
+  subtitle: 'Unit 2/10 · Pronouns, names, SER (to be), gender, articles, and jobs.',
   description: 'Subject pronouns, introductions, SER, articles, and professions.',
   grammarTitle: 'Unit 2 Grammar Notes',
   grammarRules: [

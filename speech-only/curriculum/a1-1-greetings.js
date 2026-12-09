@@ -3,7 +3,7 @@ export const meta = {
   a1Code: 'A1.1',
   label: 'A1.1 Greetings',
   active: true,
-  subtitle: 'Unit 1/8 · Hellos, politeness, and basic survival phrases.',
+  subtitle: 'Unit 1/10 · Hellos, politeness, and basic survival phrases.',
   description: 'Essential Panamanian greetings, politeness, and clarity phrases.',
   grammarTitle: 'Unit 1 Grammar Notes',
   grammarRules: [
@@ -192,24 +192,6 @@ export const items = [
       patternEn: 'see you [time]',
       build: (t) => ({
         es: `hasta ${t.es}`,
-        en: `see you ${t.en}`
-      })
-    }
-  },
-  {
-    id: 'g_nos_vemos',
-    stage: 'greetings_s2',
-    es: 'nos vemos',
-    altEs: [],
-    en: 'see you around',
-    altEn: ['see you', 'see you soon'],
-    note: 'Literally "we see each other" — combine with any time marker!',
-    structure: {
-      bank: 'farewell_times',
-      patternEs: 'nos vemos [time]',
-      patternEn: 'see you [time]',
-      build: (t) => ({
-        es: `nos vemos ${t.es}`,
         en: `see you ${t.en}`
       })
     }

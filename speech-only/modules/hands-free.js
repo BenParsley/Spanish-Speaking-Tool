@@ -10,6 +10,7 @@ import {
   handsFreeInlineIntroEl,
   handsFreeModeBtn,
   handsFreeModeLabelEl,
+  promptSubtextEl,
   typeAnswerFeedbackEl
 } from './dom.js';
 import { logSpeechEvent } from './speech-console.js';
@@ -55,6 +56,7 @@ let hfHooks = {
   onMarkWordIntroduced: () => { },
   onStartRetryRound: () => { },
   onContinueFromIncorrect: () => { },
+  onOverrideIncorrectAsCorrect: () => { },
   onSkipQuestion: () => { },
   onPracticeAdvance: () => { },
   onEnterGradedFromPractice: () => { },
@@ -248,6 +250,8 @@ export function syncHandsFreeUI() {
   if (handsFreeCommandsDrawerEl) {
     handsFreeCommandsDrawerEl.classList.toggle('is-open', active);
     handsFreeCommandsDrawerEl.setAttribute('aria-hidden', String(!active));
+    const isExam = Boolean(hfHooks.getCurrentPromptMeta?.()?.isExamStage);
+    handsFreeCommandsDrawerEl.classList.toggle('is-exam-mode', isExam);
   }
 }
 
@@ -263,21 +267,39 @@ function getExpectedWordCount() {
   return es.split(/\s+/).filter(Boolean).length;
 }
 
-async function armHandsFreeListening(token, { purpose = 'answer', skipCooldown = false, statusNote = '' } = {}) {
+function isOverridePromptOpen() {
+  const incorrectPanelEl = document.getElementById('incorrect-screen-panel');
+  const overrideBoxEl = document.getElementById('incorrect-screen-override-box');
+  return Boolean(
+    voiceCaptureState.pendingIncorrectCommit ||
+    (incorrectPanelEl &&
+      !incorrectPanelEl.classList.contains('hidden') &&
+      overrideBoxEl &&
+      !overrideBoxEl.classList.contains('hidden'))
+  );
+}
+
+async function armHandsFreeListening(
+  token,
+  { purpose = 'answer', skipCooldown = false, statusNote = '', silent = false } = {}
+) {
   if (!isTokenAlive(token)) return;
   if (!hfHooks.isPlayViewUnlocked()) return;
-  if (purpose === 'answer' && state.answered) return;
+  if (purpose === 'answer' && (state.answered || isOverridePromptOpen())) return;
 
-  if (!skipCooldown) {
+  if (!skipCooldown && purpose !== 'override') {
     setHandsFreePhase('cooldown', statusNote);
     const okCool = await waitMs(350, token);
     if (!okCool || !isTokenAlive(token)) return;
   }
 
-  playListeningReadyChime();
-  const okChime = await waitMs(state.sfxVolume > 0 ? 100 : 20, token);
-  if (!okChime || !isTokenAlive(token)) return;
-  if (purpose === 'answer' && state.answered) return;
+  // Never play listening chimes when prompting for Yes/No override
+  if (!silent && purpose !== 'override') {
+    playListeningReadyChime();
+    const okChime = await waitMs(state.sfxVolume > 0 ? 100 : 20, token);
+    if (!okChime || !isTokenAlive(token)) return;
+  }
+  if (purpose === 'answer' && (state.answered || isOverridePromptOpen())) return;
 
   setHandsFreePhase('listening', statusNote);
   markStudyActivity();
@@ -289,15 +311,15 @@ async function armHandsFreeListening(token, { purpose = 'answer', skipCooldown =
   });
 }
 
-async function runCurrentQuestionTurn(token, { shouldShowIntro = false, introDetails = null, repeatOnlyPrompt = false } = {}) {
+async function runCurrentQuestionTurn(
+  token,
+  { shouldShowIntro = false, introDetails = null, repeatOnlyPrompt = false, suppressRepeatAudio = false } = {}
+) {
   if (!isTokenAlive(token)) return;
   if (!hfHooks.isPlayViewUnlocked()) return;
+  if (isOverridePromptOpen()) return;
 
   const meta = hfHooks.getCurrentPromptMeta();
-  const promptEn = formatPromptForEnglishTts(meta.context, meta.item, {
-    categoryId: meta.categoryId,
-    num: meta.num
-  });
   const expectedEs = hfHooks.getSpokenText();
   const hasVolume = Number(state.volume) > 0;
   const volumeNote = !hasVolume
@@ -308,7 +330,12 @@ async function runCurrentQuestionTurn(token, { shouldShowIntro = false, introDet
 
   if (meta.isPractice) {
     let spokeSpanish = false;
-    if (hasVolume && expectedEs) {
+    const alreadySpokenOrAttempted = Boolean(
+      suppressRepeatAudio ||
+      voiceCaptureState.attemptCount > 0 ||
+      voiceCaptureState.hasSpokenAudio
+    );
+    if (!alreadySpokenOrAttempted && hasVolume && expectedEs) {
       setHandsFreePhase('cooldown', volumeNote);
       const okDelay = await waitMs(HANDS_FREE_NEW_WORD_AUDIO_DELAY_MS, token);
       if (!okDelay || !isTokenAlive(token)) return;
@@ -325,7 +352,7 @@ async function runCurrentQuestionTurn(token, { shouldShowIntro = false, introDet
     return;
   }
 
-  // Graded mode turn: show English on screen only (never speak English)
+  // Graded mode turn: show English on screen only (never speak English or repeat spoken audio)
   await armHandsFreeListening(token, {
     purpose: 'answer',
     skipCooldown: true,
@@ -333,10 +360,25 @@ async function runCurrentQuestionTurn(token, { shouldShowIntro = false, introDet
   });
 }
 
+function isVoiceSubmissionInFlight() {
+  return Boolean(
+    voiceCaptureState.activeMode === 'question' ||
+    voiceCaptureState.isScoring ||
+    voiceCaptureState.hasSpokenAudio ||
+    voiceCaptureState.browserAutoSubmitTimer !== null
+  );
+}
+
 export async function startHandsFreeSession() {
   if (!hfHooks.isPlayViewUnlocked()) return false;
   clearHandsFreeTimers();
-  stopAllSpeech();
+
+  const hasActiveCapture = voiceCaptureState.activeMode === 'question';
+  const hasInFlightSubmission = isVoiceSubmissionInFlight();
+  // Never cut off in-flight audio or void an active capture/submission when enabling Hands-Free
+  if (!hasInFlightSubmission && !state.answered) {
+    // Allow any already-playing Spanish prompt audio to finish without repeating
+  }
 
   handsFreeState.sessionToken += 1;
   const token = handsFreeState.sessionToken;
@@ -347,8 +389,26 @@ export async function startHandsFreeSession() {
 
   logSpeechEvent('HANDS_FREE', 'Starting Hands-Free Mode session.', {
     readPrompt: state.handsFreeReadPrompt !== false,
-    engine: state.pronunciationEngine
+    engine: state.pronunciationEngine,
+    hasActiveCapture,
+    hasInFlightSubmission
   });
+
+  if (hasActiveCapture) {
+    // Let the active manual capture finish completely; Hands-Free takes over once it submits/scores
+    acquireWakeLock();
+    setHandsFreePhase('recording', 'Finishing current capture — Hands-Free will take over next.');
+    hfHooks.onSyncSpeechPreferencesUI();
+    return true;
+  }
+
+  if (hasInFlightSubmission) {
+    // Let the in-flight scoring request complete without voiding it; Hands-Free takes over on verdict
+    acquireWakeLock();
+    setHandsFreePhase('scoring', 'Finishing current answer — Hands-Free will take over next.');
+    hfHooks.onSyncSpeechPreferencesUI();
+    return true;
+  }
 
   setHandsFreePhase('cooldown', 'Opening microphone…');
   try {
@@ -373,8 +433,33 @@ export async function startHandsFreeSession() {
   syncHandsFreeUI();
   hfHooks.onSyncSpeechPreferencesUI();
 
+  // Re-check in case user started recording or answered while mic stream was opening
+  if (isVoiceSubmissionInFlight()) {
+    setHandsFreePhase(
+      voiceCaptureState.activeMode === 'question' ? 'recording' : 'scoring',
+      'Finishing current answer — Hands-Free will take over next.'
+    );
+    return true;
+  }
+
+  const incorrectPanelEl = document.getElementById('incorrect-screen-panel');
+  const overrideBoxEl = document.getElementById('incorrect-screen-override-box');
+  if (incorrectPanelEl && !incorrectPanelEl.classList.contains('hidden')) {
+    if (overrideBoxEl && !overrideBoxEl.classList.contains('hidden')) {
+      const hintEl = document.getElementById('incorrect-screen-override-voice-hint');
+      if (hintEl) hintEl.classList.remove('hidden');
+      await armHandsFreeListening(token, {
+        purpose: 'override',
+        skipCooldown: true,
+        statusNote: 'Say "Yes" or "No"…'
+      });
+    }
+    return true;
+  }
+
   if (!state.answered) {
-    runCurrentQuestionTurn(token);
+    // Never repeat audio that has already been spoken when enabling Hands-Free mid-question
+    runCurrentQuestionTurn(token, { suppressRepeatAudio: true });
   }
   return true;
 }
@@ -423,12 +508,25 @@ export async function resumeHandsFreeSession() {
   }
   if (!hfHooks.isPlayViewUnlocked()) return false;
   clearHandsFreeTimers();
-  stopAllSpeech();
+
+  const hasActiveCapture = voiceCaptureState.activeMode === 'question';
+  const hasInFlightSubmission = isVoiceSubmissionInFlight();
 
   handsFreeState.sessionToken += 1;
   const token = handsFreeState.sessionToken;
   handsFreeState.consecutiveNoSpeechCount = 0;
   handsFreeState.pausedReason = '';
+
+  if (hasActiveCapture) {
+    acquireWakeLock();
+    setHandsFreePhase('recording', 'Finishing current capture — Hands-Free will take over next.');
+    return true;
+  }
+  if (hasInFlightSubmission) {
+    acquireWakeLock();
+    setHandsFreePhase('scoring', 'Finishing current answer — Hands-Free will take over next.');
+    return true;
+  }
 
   setHandsFreePhase('cooldown', 'Resuming Hands-Free…');
   try {
@@ -443,13 +541,32 @@ export async function resumeHandsFreeSession() {
   acquireWakeLock();
   logSpeechEvent('HANDS_FREE', 'Resumed Hands-Free Mode.');
 
+  if (isVoiceSubmissionInFlight()) {
+    setHandsFreePhase(
+      voiceCaptureState.activeMode === 'question' ? 'recording' : 'scoring',
+      'Finishing current answer — Hands-Free will take over next.'
+    );
+    return true;
+  }
+
   const incorrectPanelEl = document.getElementById('incorrect-screen-panel');
+  const overrideBoxEl = document.getElementById('incorrect-screen-override-box');
   if (incorrectPanelEl && !incorrectPanelEl.classList.contains('hidden')) {
-    hfHooks.onContinueFromIncorrect();
+    if (overrideBoxEl && !overrideBoxEl.classList.contains('hidden')) {
+      const hintEl = document.getElementById('incorrect-screen-override-voice-hint');
+      if (hintEl) hintEl.classList.remove('hidden');
+      await armHandsFreeListening(token, {
+        purpose: 'override',
+        skipCooldown: true,
+        statusNote: 'Say "Yes" or "No"…'
+      });
+    } else {
+      hfHooks.onContinueFromIncorrect();
+    }
     return true;
   }
   if (!state.answered) {
-    runCurrentQuestionTurn(token);
+    runCurrentQuestionTurn(token, { suppressRepeatAudio: true });
   }
   return true;
 }
@@ -515,12 +632,18 @@ export function handleHandsFreeQuestionLoaded({ shouldShowIntro = false, introDe
   return true;
 }
 
-export async function handleHandsFreeAttempt1Fail({ expectedEs = '', score = 0, wrongWord = false } = {}) {
+export async function handleHandsFreeAttempt1Fail({ expectedEs = '', score = 0, wrongWord = false, hideAnswer = false } = {}) {
   if (!isHandsFreeRunning()) return false;
   clearHandsFreeTimers();
   handsFreeState.sessionToken += 1;
   const token = handsFreeState.sessionToken;
   handsFreeState.consecutiveNoSpeechCount = 0;
+
+  if (hideAnswer) {
+    setHandsFreePhase('listening', 'Exam: try again without hints.');
+    await armHandsFreeListening(token, { purpose: 'answer' });
+    return true;
+  }
 
   setHandsFreePhase('coaching', 'Listen to the Panamanian Spanish model, then try again.');
   const targetEs = expectedEs || hfHooks.getSpokenText();
@@ -537,6 +660,7 @@ export async function handleHandsFreeAttempt1Fail({ expectedEs = '', score = 0, 
 export async function handleHandsFreeIncorrectScreen({
   expectedEs = '',
   canRetry = false,
+  canOverrideAI = false,
   wrongWord = false
 } = {}) {
   if (!isHandsFreeRunning()) return false;
@@ -560,10 +684,22 @@ export async function handleHandsFreeIncorrectScreen({
   }
 
   if (canRetry) {
-    setHandsFreePhase('review', 'Starting 2-try retry round in 1.5s… (Space to pause)');
+    setHandsFreePhase('review', 'Starting 2-try retry round in 1.5s…');
     const okWait = await waitMs(1500, token);
     if (!okWait || !isTokenAlive(token)) return true;
     hfHooks.onStartRetryRound();
+    return true;
+  }
+
+  if (canOverrideAI) {
+    const hintEl = document.getElementById('incorrect-screen-override-voice-hint');
+    if (hintEl) hintEl.classList.remove('hidden');
+    await armHandsFreeListening(token, {
+      purpose: 'override',
+      skipCooldown: true,
+      silent: true,
+      statusNote: 'Say "Yes" or "No"…'
+    });
     return true;
   }
 
@@ -587,14 +723,14 @@ export async function handleHandsFreePracticeResult({
 
   if (isCorrect) {
     if (justCompleted) {
-      setHandsFreePhase('coaching', 'Practice complete! Starting Graded Test…');
-      const okWait = await waitMs(800, token);
+      setHandsFreePhase('coaching', 'Practice complete! Starting Rank-Up…');
+      const okWait = await waitMs(1400, token);
       if (!okWait || !isTokenAlive(token)) return true;
       hfHooks.onEnterGradedFromPractice();
       return true;
     }
     setHandsFreePhase('coaching', 'Great! Advancing to next practice word…');
-    const delayMs = Math.max(500, Math.min(2500, Math.round((Number(state.speed) || 1) * 1000)));
+    const delayMs = Math.max(1500, Math.min(3500, Math.round((Number(state.speed) || 1) * 1000)));
     const okWait = await waitMs(delayMs, token);
     if (!okWait || !isTokenAlive(token)) return true;
     hfHooks.onPracticeAdvance();
@@ -616,16 +752,143 @@ export async function handleHandsFreeVoiceCommand(cmd, { expectedEs = '' } = {})
   if (!cmd) return false;
   const targetEs = expectedEs || hfHooks.getSpokenText();
 
-  if (cmd === 'pause') {
-    if (isHandsFreeActive()) {
-      pauseHandsFreeSession('voice-command');
-      return true;
-    }
-    return false;
+  if (cmd === 'override_yes') {
+    const hintEl = document.getElementById('incorrect-screen-override-voice-hint');
+    if (hintEl) hintEl.classList.add('hidden');
+    hfHooks.onOverrideIncorrectAsCorrect();
+    return true;
+  }
+
+  if (cmd === 'override_no') {
+    const hintEl = document.getElementById('incorrect-screen-override-voice-hint');
+    if (hintEl) hintEl.classList.add('hidden');
+    hfHooks.onContinueFromIncorrect();
+    return true;
   }
 
   if (cmd === 'skip') {
     hfHooks.onSkipQuestion();
+    return true;
+  }
+
+  if (cmd === 'speak' || cmd === 'speak_slowly') {
+    const meta = hfHooks.getCurrentPromptMeta();
+    const isHardExam = Boolean(meta?.isExamStage);
+    if (isHardExam) {
+      if (typeAnswerFeedbackEl) {
+        typeAnswerFeedbackEl.textContent = 'Spanish pronunciation is locked during the Topic Exam — only "skip" is available.';
+        typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-transcript');
+        typeAnswerFeedbackEl.classList.add('is-warning');
+      }
+      if (isHandsFreeRunning()) {
+        clearHandsFreeTimers();
+        handsFreeState.sessionToken += 1;
+        await armHandsFreeListening(handsFreeState.sessionToken, {
+          purpose: 'answer',
+          skipCooldown: true
+        });
+      }
+      return true;
+    }
+
+    // Outside Exam mode: pronounce the Spanish aloud and temporarily show the Spanish translation
+    // For "speak slowly", highlight each word as it is spoken
+    const isSlowWordByWord = cmd === 'speak_slowly';
+    clearHandsFreeTimers();
+    handsFreeState.sessionToken += 1;
+    const token = handsFreeState.sessionToken;
+    const hasPermanentSpanishSubtext = Boolean(state.practiceMode || state.recapDrillActive);
+    if (state.recapDrillActive) {
+      if (typeof hfHooks.onRevealDrillTranslation === 'function') {
+        hfHooks.onRevealDrillTranslation();
+      } else if (promptSubtextEl) {
+        const drillTimerEl = document.getElementById('drill-reveal-timer');
+        if (drillTimerEl) drillTimerEl.classList.add('hidden');
+        promptSubtextEl.classList.remove('hidden', 'is-drill-reveal-pending');
+        promptSubtextEl.classList.add('is-drill-revealed');
+      }
+    }
+    const showTempPreview = Boolean(promptSubtextEl && !hasPermanentSpanishSubtext && targetEs);
+    const cleanWords = String(targetEs || '').trim().split(/\s+/).filter(Boolean);
+
+    const setActiveWordHighlight = (activeIdx) => {
+      if (!promptSubtextEl) return;
+      if (showTempPreview) {
+        promptSubtextEl.querySelectorAll('.temp-speak-word').forEach((el) => {
+          const idx = Number(el.dataset.tempWordIdx);
+          el.classList.toggle('is-active-word', idx === activeIdx);
+        });
+      } else if (hasPermanentSpanishSubtext) {
+        promptSubtextEl.querySelectorAll('.practice-word-btn').forEach((el, i) => {
+          el.classList.toggle('practice-word-active', i === activeIdx);
+        });
+      }
+    };
+
+    const clearTempPreview = () => {
+      if (!promptSubtextEl) return;
+      if (showTempPreview) {
+        promptSubtextEl.innerHTML = '';
+        promptSubtextEl.classList.remove('is-temp-speak-preview');
+        promptSubtextEl.classList.add('hidden');
+      } else if (hasPermanentSpanishSubtext) {
+        promptSubtextEl.querySelectorAll('.practice-word-btn.practice-word-active').forEach((el) => {
+          el.classList.remove('practice-word-active');
+        });
+      }
+    };
+
+    if (showTempPreview) {
+      if (isSlowWordByWord && cleanWords.length > 0) {
+        promptSubtextEl.innerHTML = cleanWords
+          .map((w, i) => `<span class="temp-speak-word" data-temp-word-idx="${i}">${escapeHtmlText(w)}</span>`)
+          .join(' ');
+      } else {
+        promptSubtextEl.innerHTML = `<span class="temp-speak-phrase">${escapeHtmlText(targetEs)}</span>`;
+      }
+      promptSubtextEl.classList.add('is-temp-speak-preview');
+      promptSubtextEl.classList.remove('hidden');
+    }
+
+    if (typeAnswerFeedbackEl) {
+      typeAnswerFeedbackEl.textContent = isSlowWordByWord
+        ? 'Pronouncing word by word — listen and speak when ready.'
+        : 'Pronouncing Spanish — listen and speak when ready.';
+      typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-warning');
+      typeAnswerFeedbackEl.classList.add('is-transcript');
+    }
+    if (isHandsFreeRunning()) {
+      setHandsFreePhase('coaching', isSlowWordByWord ? 'Pronouncing word by word…' : 'Pronouncing Spanish…');
+    }
+
+    try {
+      if (Number(state.volume) > 0 && targetEs) {
+        const okEs = isSlowWordByWord
+          ? await speakSpanishWordByWordAsync(targetEs, {
+              pauseMs: 420,
+              rateOverride: 0.82,
+              onWordStart: (idx) => setActiveWordHighlight(idx)
+            })
+          : await speakSpanishAsync(targetEs);
+        if (isHandsFreeRunning() && (!okEs || !isTokenAlive(token))) {
+          clearTempPreview();
+          return true;
+        }
+      }
+      if (showTempPreview) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    } finally {
+      clearTempPreview();
+    }
+
+    if (isHandsFreeRunning()) {
+      const incorrectPanelEl = document.getElementById('incorrect-screen-panel');
+      const isIncVisible = Boolean(incorrectPanelEl && !incorrectPanelEl.classList.contains('hidden'));
+      await armHandsFreeListening(token, {
+        purpose: isIncVisible ? 'override' : 'answer'
+      });
+    }
     return true;
   }
 
@@ -676,97 +939,39 @@ export async function handleHandsFreeVoiceCommand(cmd, { expectedEs = '' } = {})
     return true;
   }
 
-  if (cmd === 'repeat') {
-    clearHandsFreeTimers();
-    handsFreeState.sessionToken += 1;
-    const token = handsFreeState.sessionToken;
+  if (cmd === 'word_by_word') {
     const meta = hfHooks.getCurrentPromptMeta();
     const isHardExam = Boolean(meta?.isExamStage);
-    const canRevealSpanish =
-      state.practiceMode ||
-      isIncorrectVisible ||
-      (!isHardExam && (voiceCaptureState.attemptCount > 0 || voiceCaptureState.retryRoundUsed));
-
-    if (!canRevealSpanish) {
-      // NEVER leak Spanish before Attempt 1 in Graded Mode or during Hard Topic Exam!
-      if (isHandsFreeRunning()) {
-        setHandsFreePhase('listening', 'Prompt shown above — try speaking in Spanish first.');
-      }
+    if (isHardExam) {
       if (typeAnswerFeedbackEl) {
-        typeAnswerFeedbackEl.textContent = isHardExam
-          ? 'Spanish audio is locked during the Hard Topic Exam — speak your answer!'
-          : 'Try Attempt 1 first before hearing Spanish — speak when ready!';
+        typeAnswerFeedbackEl.textContent = 'Spanish pronunciation is locked during the Topic Exam — speak your answer!';
         typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-transcript');
         typeAnswerFeedbackEl.classList.add('is-warning');
       }
       if (isHandsFreeRunning()) {
-        await armHandsFreeListening(token, { purpose: 'answer', skipCooldown: true });
-      }
-      return true;
-    }
-
-    // Practice / Shadowing / Incorrect Screen / post-Attempt-1: replay Spanish
-    if (isHandsFreeRunning()) {
-      setHandsFreePhase('coaching', `Replaying "${targetEs}"…`);
-    }
-    if (typeAnswerFeedbackEl && !isIncorrectVisible) {
-      typeAnswerFeedbackEl.textContent = `Listening model: "${targetEs}" — speak when ready!`;
-      typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-warning');
-      typeAnswerFeedbackEl.classList.add('is-transcript');
-    }
-    if (Number(state.volume) > 0 && targetEs) {
-      const okEs = await speakSpanishAsync(targetEs);
-      if (isHandsFreeRunning() && (!okEs || !isTokenAlive(token))) return true;
-    }
-    if (isHandsFreeRunning()) {
-      await armHandsFreeListening(token, {
-        purpose: isIncorrectVisible ? 'command' : 'answer'
-      });
-    }
-    return true;
-  }
-
-  if (cmd === 'hear_slow' || cmd === 'word_by_word') {
-    const meta = hfHooks.getCurrentPromptMeta();
-    const isHardExam = Boolean(meta?.isExamStage);
-    const canRevealSpanish =
-      state.practiceMode ||
-      isIncorrectVisible ||
-      (!isHardExam && (voiceCaptureState.attemptCount > 0 || voiceCaptureState.retryRoundUsed));
-
-    clearHandsFreeTimers();
-    handsFreeState.sessionToken += 1;
-    const token = handsFreeState.sessionToken;
-
-    if (!canRevealSpanish) {
-      // Exam integrity: before Attempt 1 in Graded Mode, do not leak Spanish (and never speak English)
-      if (typeAnswerFeedbackEl) {
-        typeAnswerFeedbackEl.textContent = 'Try Attempt 1 first before hearing Spanish — speak when ready!';
-        typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-transcript');
-        typeAnswerFeedbackEl.classList.add('is-warning');
-      }
-      if (isHandsFreeRunning()) {
-        await armHandsFreeListening(token, {
+        clearHandsFreeTimers();
+        handsFreeState.sessionToken += 1;
+        await armHandsFreeListening(handsFreeState.sessionToken, {
           purpose: 'answer',
-          skipCooldown: true,
-          statusNote: 'Try Attempt 1 first before hearing Spanish.'
+          skipCooldown: true
         });
       }
       return true;
     }
 
+    clearHandsFreeTimers();
+    handsFreeState.sessionToken += 1;
+    const token = handsFreeState.sessionToken;
     if (isHandsFreeRunning()) {
-      setHandsFreePhase('coaching', cmd === 'word_by_word' ? 'Playing word by word…' : 'Playing Spanish slowly…');
+      setHandsFreePhase('coaching', 'Playing word by word…');
     }
     if (Number(state.volume) > 0 && targetEs) {
-      const okEs = cmd === 'word_by_word'
-        ? await speakSpanishWordByWordAsync(targetEs, { pauseMs: 550, rateOverride: 0.82 })
-        : await speakSpanishAsync(targetEs, { rateOverride: 0.75 });
+      const okEs = await speakSpanishWordByWordAsync(targetEs, { pauseMs: 420, rateOverride: 0.82 });
       if (isHandsFreeRunning() && (!okEs || !isTokenAlive(token))) return true;
     }
     if (isHandsFreeRunning()) {
       await armHandsFreeListening(token, {
-        purpose: isIncorrectVisible ? 'command' : 'answer'
+        purpose: isIncorrectVisible ? 'override' : 'answer'
       });
     }
     return true;
@@ -781,6 +986,20 @@ export async function handleHandsFreeNoSpeech({ purpose = 'answer' } = {}) {
   handsFreeState.sessionToken += 1;
   const token = handsFreeState.sessionToken;
 
+  if (purpose === 'override') {
+    if (isOverridePromptOpen()) {
+      // Silently keep browser STT listener active until the user says Yes/No or clicks a button
+      await armHandsFreeListening(token, {
+        purpose: 'override',
+        skipCooldown: true,
+        silent: true,
+        statusNote: 'Say "Yes" or "No"…'
+      });
+    }
+    return;
+  }
+  if (isOverridePromptOpen()) return;
+
   if (purpose === 'command') {
     // Voice-choice timed out on Incorrect Screen -> default to continuing cleanly
     hfHooks.onContinueFromIncorrect();
@@ -788,14 +1007,9 @@ export async function handleHandsFreeNoSpeech({ purpose = 'answer' } = {}) {
   }
 
   handsFreeState.consecutiveNoSpeechCount += 1;
-  logSpeechEvent('HANDS_FREE', `No speech detected (timeout ${handsFreeState.consecutiveNoSpeechCount}/2).`, null, 'warn');
+  logSpeechEvent('HANDS_FREE', `No speech detected (timeout ${handsFreeState.consecutiveNoSpeechCount}) — continuing autopilot.`, null, 'info');
 
-  if (handsFreeState.consecutiveNoSpeechCount >= 2) {
-    pauseHandsFreeSession('inactivity');
-    return;
-  }
-
-  // First timeout: replay Spanish only in Practice mode, then re-arm cleanly (never speak English)
+  // Continue Autopilot seamlessly until the user manually exits it (never auto-pause on silence)
   let spokeSpanish = false;
   const expectedEs = hfHooks.getSpokenText();
   if (state.practiceMode && Number(state.volume) > 0 && expectedEs) {
@@ -807,7 +1021,7 @@ export async function handleHandsFreeNoSpeech({ purpose = 'answer' } = {}) {
   await armHandsFreeListening(token, {
     purpose: 'answer',
     skipCooldown: !spokeSpanish,
-    statusNote: 'No speech heard — listening again…'
+    statusNote: 'Listening…'
   });
 }
 
@@ -840,19 +1054,21 @@ export async function handleHandsFreeStageComplete({
   if (!isHandsFreeRunning()) return false;
   clearHandsFreeTimers();
   handsFreeState.sessionToken += 1;
-  const token = handsFreeState.sessionToken;
 
+  if (voiceCaptureState.activeMode === 'question') {
+    voiceCaptureState.cancelPendingRecording = true;
+    stopActiveVoiceCapture({ cancelQuietly: true });
+  }
+
+  // Keep the stage unlock / introduction modal on screen until the user manually clicks Continue.
+  // Hands-Free stays active (enabled + running) and automatically takes over once the user clicks Start Stage.
   const nextName = nextStageLabel || nextUnitLabel || 'the next stage';
-  setHandsFreePhase('coaching', `${stageLabel || 'Stage'} complete! Moving to ${nextName}…`);
-  const okWait = await waitMs(1400, token);
-  if (!okWait || !isTokenAlive(token)) return true;
-  hfHooks.onDismissStageModals();
+  setHandsFreePhase('review', `${stageLabel || 'Stage'} complete! Click Continue to start ${nextName}.`);
   return true;
 }
 
-export function handleHandsFreeManualInteraction(reason = 'manual-interaction') {
-  if (!isHandsFreeRunning()) return;
-  pauseHandsFreeSession(reason);
+export function handleHandsFreeManualInteraction() {
+  // Keep Autopilot active until the user manually toggles Hands-Free off or says "pause"
 }
 
 export function initHandsFree(hooks = {}) {

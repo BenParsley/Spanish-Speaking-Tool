@@ -5,7 +5,7 @@ export const meta = {
   a1Code: 'A1.6',
   label: 'A1.6 Food & Shopping',
   active: true,
-  subtitle: 'Unit 6/8 · Panamanian dishes, ordering, bills, and shopping.',
+  subtitle: 'Unit 6/10 · Panamanian dishes, ordering, bills, and shopping.',
   description: 'Menus, dietary requests, payments, and clothing shopping.',
   grammarTitle: 'Unit 6 Grammar Notes',
   grammarRules: [

@@ -17,7 +17,6 @@ import { getTopicAnswerTotal, recordWordFirstShown } from './data-tracking.js';
 import {
   answerInputEl,
   categoryNavEl,
-  hudStageTitleEl,
   subjectCompleteModalBackdropEl,
   topicEducateBodyEl,
   topicEducateCloseXBtn,
@@ -33,6 +32,7 @@ import {
 import {
   getActiveSkillPillars,
   isCategoryUnlocked,
+  isWordTrashed,
   isTrackingDisabled,
   savePersistedData,
   state
@@ -191,10 +191,25 @@ export function buildStageVocabTableHTML(catId, stageIndex) {
       const total = Number(r.total) || 0;
       const correct = Number(r.correct) || 0;
       const accPct = total > 0 ? Math.round((correct / total) * 100) : 0;
-      const rowCls = r.isProficient ? ' class="stage-vocab-row is-proficient"' : '';
-      const rowTitle = total > 0
-        ? ` title="${r.isProficient ? 'Proficient · ' : ''}${correct}/${total} correct (${accPct}%)"`
-        : '';
+      const trashKey = r.itemId || r.introKey || '';
+      const isTrashed = Boolean(trashKey && isWordTrashed(trashKey));
+      const rowClasses = [
+        'stage-vocab-row',
+        r.isProficient ? 'is-proficient' : '',
+        trashKey ? 'is-trashable' : '',
+        isTrashed ? 'is-trashed' : ''
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const rowCls = ` class="${rowClasses}"`;
+      const rowDataAttr = trashKey ? ` data-vocab-trash-row="${escapeHtmlText(trashKey)}"` : '';
+      const rowTitle = isTrashed
+        ? ' title="Trashed — excluded from future questions. Click trash icon to restore."'
+        : total > 0
+          ? ` title="${r.isProficient ? 'Proficient · ' : ''}${correct}/${total} correct (${accPct}%)"`
+          : trashKey
+            ? ' title="Click word to show trash option"'
+            : '';
       let indicatorHTML = '';
       if (total > 0) {
         const toneCls = r.isProficient
@@ -206,6 +221,9 @@ export function buildStageVocabTableHTML(catId, stageIndex) {
               : 'is-low';
         indicatorHTML = `<span class="stage-vocab-meter ${toneCls}" aria-hidden="true"><span class="stage-vocab-meter-fill" style="width: ${accPct}%"></span></span>`;
       }
+      const trashBtnHTML = trashKey
+        ? `<button type="button" class="learn-vocab-trash-btn${isTrashed ? ' is-trashed' : ''}" data-trash-word="${escapeHtmlText(trashKey)}" aria-label="${isTrashed ? 'Restore' : 'Trash'} ${escapeHtmlText(r.es)}" aria-pressed="${isTrashed}" title="${isTrashed ? 'Restore word to practice' : 'Trash word (exclude from future questions)'}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></svg></button>`
+        : '';
       const hasVariations = Boolean(r.itemId && r.variationCount > 1);
       const isDrawerOpen = hasVariations && openVocabFillItemIds.has(r.itemId);
       const varPillHTML = hasVariations
@@ -219,9 +237,9 @@ export function buildStageVocabTableHTML(catId, stageIndex) {
         ? `<button type="button" class="learn-audio-play-btn" data-speak-es="${escapeHtmlText(spokenEs)}" aria-label="Listen to ${escapeHtmlText(spokenEs)}" title="Hear pronunciation"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /></svg></button>`
         : '';
       return `
-      <tr${rowCls}${rowTitle}>
+      <tr${rowCls}${rowDataAttr}${rowTitle}>
         <td class="stage-vocab-es"><div class="stage-vocab-es-inner">${speakBtnHTML}<span>${escapeHtmlText(r.es)}</span></div></td>
-        <td class="stage-vocab-en"><div class="stage-vocab-en-inner"><span>${escapeHtmlText(r.en)}</span><span class="stage-vocab-en-actions">${varPillHTML}${indicatorHTML}</span></div></td>
+        <td class="stage-vocab-en"><div class="stage-vocab-en-inner"><span>${escapeHtmlText(r.en)}</span><span class="stage-vocab-en-actions">${varPillHTML}${indicatorHTML}${trashBtnHTML}</span></div></td>
       </tr>
       ${drawerRowHTML}
     `;
@@ -264,14 +282,14 @@ export function renderCategoryNav() {
       class="${cls}"
       data-category="${escapeHtmlText(state.activeCategory || CATEGORY_ORDER[0])}"
       aria-pressed="${isLearnView}"
-      title="Open Learn — units, Topic Rules, vocabulary, and stage controls"
+      title="Open Progression — units, Topic Rules, vocabulary, and stage controls"
     >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
         <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
       </svg>
-      <span>Learn</span>
+      <span>Progression</span>
     </button>
   `;
 
@@ -1079,20 +1097,6 @@ export function closeWordIntroModal({ skipStage = false } = {}) {
 
 export function initGuidebookModule(hooks = {}) {
   guidebookHooks = { ...guidebookHooks, ...hooks };
-
-  if (hudStageTitleEl) {
-    hudStageTitleEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openGuidebookToCurrentStageAnimated();
-    });
-    hudStageTitleEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        openGuidebookToCurrentStageAnimated();
-      }
-    });
-  }
 
   if (topicEducateCloseXBtn) {
     topicEducateCloseXBtn.addEventListener('click', () => {

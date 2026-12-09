@@ -11,6 +11,7 @@ import numbersUnit, {
   getSpanishNumber,
   getEnglishNumber,
   applySpanishGender,
+  buildNumbersExamDeck,
   buildQuantityScenarioPhrase,
   buildQuestionContext,
   detectQuantityScenarioFromSpanish,
@@ -24,6 +25,8 @@ import verbsUnit from './a1-5-verbs-routine.js';
 import foodUnit from './a1-6-food-shopping.js';
 import transitUnit from './a1-7-city-transit.js';
 import a1LifeUnit from './a1-8-weather-health-plans.js';
+import a1DetailsUnit from './a1-9-questions-details.js';
+import a1ConvUnit from './a1-10-freetime-conversation.js';
 import { FILL_BANKS } from './fill-banks.js';
 import {
   PHRASE_MEMORY_TIPS,
@@ -63,7 +66,9 @@ export const CURRICULUM_UNITS = [
   verbsUnit,
   foodUnit,
   transitUnit,
-  a1LifeUnit
+  a1LifeUnit,
+  a1DetailsUnit,
+  a1ConvUnit
 ];
 
 export const CATEGORY_ORDER = CURRICULUM_UNITS.map((unit) => unit.id);
@@ -71,13 +76,17 @@ export const CATEGORY_ORDER = CURRICULUM_UNITS.map((unit) => unit.id);
 export const CATEGORIES = Object.fromEntries(
   CURRICULUM_UNITS.map((unit) => {
     const baseStages = Array.isArray(unit.meta.stages) ? unit.meta.stages : [];
+    const examCount = unit.id === 'numbers'
+      ? buildNumbersExamDeck().length
+      : (Array.isArray(unit.items) ? unit.items.length : 30);
+    const examNeeded = Math.ceil(examCount * 0.85);
     const examStage = {
       stageKey: `${unit.id}_exam`,
       shortTitle: 'Topic Exam',
-      label: `Final Exam: ${unit.meta.label} (90% to Pass)`,
-      desc: 'Hard cumulative exam testing all stages of this topic together — 30 questions, 1 attempt each, no hints, 90% required.',
-      hint: 'Score 90%+ (27/30) on the hard Topic Exam to unlock the next unit.',
-      focusRule: 'Hard Topic Exam: All stages mixed · 1 attempt per question · No hints · 90% required.',
+      label: `Final Exam: ${unit.meta.label} (85% to Pass)`,
+      desc: `Full cumulative exam covering every word & concept across all ${baseStages.length} stages — ${examCount} questions, 85% (${examNeeded}/${examCount}) required.`,
+      hint: `Score 85%+ (${examNeeded}/${examCount}) across all stages on the Final Exam to unlock the next unit.`,
+      focusRule: `Full Topic Exam: All ${examCount} base items across all stages · 3 tries per question · No hints · 85% required.`,
       isExam: true,
       ...(unit.id === 'numbers' ? { contextMode: 'mixed' } : {})
     };
@@ -128,6 +137,27 @@ export function getItemsForCategory(catId) {
 export function getCategoryItemCount(catId) {
   if (catId === 'numbers') return CORE_NUMBER_COUNT;
   return getItemsForCategory(catId).length;
+}
+
+export function getTopicExamDeck(catId, { trashedWords = null } = {}) {
+  if (catId === 'numbers') {
+    const deck = buildNumbersExamDeck({ trashedWords });
+    return deck.length > 0 ? deck : buildNumbersExamDeck();
+  }
+  const allItems = getItemsForCategory(catId);
+  const filtered =
+    trashedWords instanceof Set && trashedWords.size > 0
+      ? allItems.filter((it) => !trashedWords.has(it.id))
+      : allItems;
+  const src = filtered.length > 0 ? filtered : allItems;
+  return src.map((item) => ({
+    examKey: `${catId}:${item.id}`,
+    item
+  }));
+}
+
+export function getTopicExamQuestionCount(catId, trashedWords = null) {
+  return Math.max(1, getTopicExamDeck(catId, { trashedWords }).length);
 }
 
 export function getItemsForStage(catId, stageIndex) {
@@ -351,6 +381,7 @@ export {
   getSpanishNumber,
   getEnglishNumber,
   applySpanishGender,
+  buildNumbersExamDeck,
   buildQuantityScenarioPhrase,
   buildQuestionContext,
   detectQuantityScenarioFromSpanish,

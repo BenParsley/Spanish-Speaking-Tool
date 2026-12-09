@@ -12,22 +12,40 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=29" />
+  <link rel="stylesheet" href="styles.css?v=59" />
 </head>
 
 <body class="is-speak-only">
-  <div class="app-shell">
-    <!-- Top Learning Header -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-text">
-          <h1>Panamanian Spanish · A1</h1>
-        </div>
-      </div>
-
-      <span id="hud-stage-title" class="hud-stage-title topbar-stage-title is-clickable" role="button" tabindex="0"
-        aria-expanded="false" title="Click to view Spanish &amp; English covered in this stage">A1.1 -
-        Greetings</span>
+  <div class="app-shell section-play">
+    <!-- Unified Top Navigation Header -->
+    <header class="control-bar top-unified-header">
+      <nav class="view-nav" aria-label="Primary View">
+        <button id="nav-play" class="control-pill active" type="button" aria-pressed="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
+            stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3" />
+          </svg>
+          <span>Play</span>
+        </button>
+        <span id="guidebook" class="nav-learn-slot" aria-label="Progression"></span>
+        <button id="nav-recap" class="control-pill" type="button" aria-pressed="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="1 4 1 10 7 10" />
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+          </svg>
+          <span>Drill</span>
+        </button>
+        <button id="nav-stats" class="control-pill" type="button" aria-pressed="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="20" x2="18" y2="10" />
+            <line x1="12" y1="20" x2="12" y2="4" />
+            <line x1="6" y1="20" x2="6" y2="14" />
+          </svg>
+          <span>Stats</span>
+        </button>
+      </nav>
 
       <div class="topbar-actions">
         <!-- Active Daily Study Timer Pill (Pauses after 10s without an answer) -->
@@ -68,15 +86,14 @@
 
         <!-- Settings Dropdown -->
         <div class="settings-dropdown-container">
-          <button id="settings-toggle" class="settings-open-btn" type="button" title="Open Learning Preferences"
+          <button id="settings-toggle" class="settings-open-btn settings-cog-only-btn" type="button" title="Open Settings"
             aria-label="Settings" aria-expanded="false">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3" />
               <path
                 d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
-            <span>Settings</span>
           </button>
 
           <div id="settings-popover" class="settings-popover hidden" role="dialog" aria-label="Settings">
@@ -121,6 +138,21 @@
                       <span class="debug-switch-thumb"></span>
                     </span>
                     <span id="speech-console-toggle-label" class="debug-switch-label">Off</span>
+                  </button>
+                </div>
+
+                <div class="settings-row settings-row--debug">
+                  <div class="settings-debug-info">
+                    <span class="settings-row-label">Recap Explanation</span>
+                    <span class="settings-debug-sub">Explain why each item is in Recap</span>
+                  </div>
+                  <button id="recap-explanation-toggle-btn" class="debug-switch-btn is-on" type="button" role="switch"
+                    aria-checked="true" aria-label="Toggle Recap Explanation"
+                    title="Show statistical and verbal explanations for why each phrase appears in Recap">
+                    <span class="debug-switch-track" aria-hidden="true">
+                      <span class="debug-switch-thumb"></span>
+                    </span>
+                    <span id="recap-explanation-toggle-label" class="debug-switch-label">On</span>
                   </button>
                 </div>
               </div>
@@ -343,36 +375,31 @@
       </div>
     </header>
 
-    <!-- Primary View Navigation -->
-    <div class="control-bar">
-      <nav class="view-nav" aria-label="Primary View">
-        <button id="nav-play" class="control-pill active" type="button" aria-pressed="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
-            stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="5 3 19 12 5 21 5 3" />
-          </svg>
-          <span>Play</span>
-        </button>
-        <span id="guidebook" class="nav-learn-slot" aria-label="Learn"></span>
-        <button id="nav-stats" class="control-pill" type="button" aria-pressed="false">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
-            stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="20" x2="18" y2="10" />
-            <line x1="12" y1="20" x2="12" y2="4" />
-            <line x1="6" y1="20" x2="6" y2="14" />
-          </svg>
-          <span>Calendar and Stats</span>
-        </button>
-      </nav>
-    </div>
-
+    <div id="view-carousel-viewport" class="view-carousel-viewport">
     <!-- View 1: Learn Workspace -->
     <div id="view-play" class="view-pane is-visible">
       <div class="learn-workspace">
         <!-- Main Interactive Lesson Card -->
         <main id="stage-card" class="stage-card" aria-live="polite">
           <!-- Clear Guided Progression Header -->
-          <div id="stage-progression-hud" class="stage-progression-hud">
+          <div id="stage-progression-hud" class="stage-progression-hud is-mode-rankup">
+            <div class="hud-prog-top">
+              <div class="hud-prog-left">
+                <span id="hud-mode-badge" class="hud-mode-badge">Rank-Up</span>
+                <span id="hud-stage-position" class="hud-stage-position">Stage 1 of 4</span>
+                <div id="hud-stage-stepper" class="hud-stage-stepper" aria-label="Stages in this topic"></div>
+              </div>
+              <div id="hud-req-pills" class="hud-req-pills" aria-live="polite"></div>
+              <button id="hud-open-recap-btn" class="hud-open-recap-btn hidden" type="button"
+                title="View all words that need practicing in Recap">Recap Information</button>
+            </div>
+            <div class="hud-prog-subrow">
+              <span id="hud-next-unlock" class="hud-next-unlock"></span>
+              <button id="hud-jump-next-btn" class="hud-jump-next-btn hidden" type="button">Go to Next →</button>
+            </div>
+            <div class="hud-bar-track">
+              <div id="hud-progression-fill" class="hud-bar-fill" style="width: 0%"></div>
+            </div>
             <div id="topic-exam-banner" class="topic-exam-banner hidden" role="status" aria-live="polite"></div>
             <div id="weak-drill-banner" class="weak-drill-banner hidden">
               <span id="weak-drill-banner-text">Struggling Words Drill Active</span>
@@ -380,9 +407,6 @@
             </div>
             <div id="scorer-loading-banner" class="scorer-loading-banner hidden" role="status" aria-live="polite">
               <span>Loading AI speech models on 127.0.0.1:8765…</span>
-            </div>
-            <div class="hud-bar-track">
-              <div id="hud-progression-fill" class="hud-bar-fill" style="width: 0%"></div>
             </div>
           </div>
 
@@ -411,10 +435,10 @@
                   </button>
                   <div id="hands-free-commands-drawer" class="hands-free-commands-drawer" aria-hidden="true">
                     <div class="hands-free-commands-inner">
-                      <span class="hands-free-cmd-item">"skip"</span>
-                      <span class="hands-free-cmd-item">"repeat"</span>
-                      <span class="hands-free-cmd-item">"slower"</span>
-                      <span class="hands-free-cmd-item">"pause"</span>
+                      <span class="hands-free-cmd-item" data-hf-cmd="speak">"speak"</span>
+                      <span class="hands-free-cmd-item" data-hf-cmd="speak_slowly">"speak slowly"</span>
+                      <span class="hands-free-cmd-item" data-hf-cmd="skip">"skip"</span>
+                      <span class="hands-free-cmd-item hands-free-cmd-item--exam-only" data-hf-cmd="correct">"correct"</span>
                     </div>
                   </div>
                 </div>
@@ -422,7 +446,18 @@
                   <div id="prompt-value" class="prompt-value">hola</div>
                   <div id="full-answer-reward-banner" class="full-answer-reward-banner hidden" role="status"
                     aria-live="polite"></div>
-                  <div id="prompt-subtext" class="prompt-subtext hidden"></div>
+                  <div id="prompt-subtext-slot" class="prompt-subtext-slot">
+                    <button id="drill-reveal-timer" class="drill-reveal-timer hidden" type="button"
+                      title="Spanish translation reveals in 5 seconds (click to reveal now)"
+                      aria-label="Spanish translation reveal timer">
+                      <svg class="drill-reveal-ring-svg" viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+                        <circle class="drill-reveal-ring-bg" cx="18" cy="18" r="15" />
+                        <circle id="drill-reveal-ring-fill" class="drill-reveal-ring-fill" cx="18" cy="18" r="15" />
+                      </svg>
+                      <span id="drill-reveal-seconds" class="drill-reveal-seconds">5</span>
+                    </button>
+                    <div id="prompt-subtext" class="prompt-subtext hidden"></div>
+                  </div>
                   <div id="structure-pattern-cue" class="structure-pattern-cue hidden" role="note" aria-live="polite">
                   </div>
                   <div id="slot-example-cue" class="slot-example-cue hidden" role="note" aria-live="polite"></div>
@@ -518,6 +553,10 @@
                       title="Skip this question, hear the correct Spanish, and move on">
                       <span>Skip →</span>
                     </button>
+                    <button id="mark-correct-btn" class="mark-correct-btn" type="button"
+                      title="Mark this question as correct and move on">
+                      <span>Correct ✓</span>
+                    </button>
                     <button id="hint-btn" class="btn-secondary" type="button" disabled
                       title="Speak the word correctly — after 2 incorrect attempts you can review or try again">
                       Attempts 0/2
@@ -559,7 +598,7 @@
             <div id="incorrect-screen-panel" class="incorrect-screen-panel hidden" role="region" aria-live="polite"
               aria-label="Incorrect Answer Review">
               <div class="incorrect-screen-card">
-                <span id="incorrect-screen-badge" class="incorrect-screen-badge">Incorrect · 2 of 2 Attempts</span>
+                <span id="incorrect-screen-badge" class="incorrect-screen-badge">Incorrect · 3 of 3 Attempts</span>
                 <div id="incorrect-screen-prompt" class="incorrect-screen-prompt">good afternoon</div>
                 <div class="incorrect-screen-answer-box">
                   <span class="incorrect-screen-answer-label">Correct Spanish</span>
@@ -572,6 +611,18 @@
                   role="note"></div>
                 <div id="incorrect-screen-phonemes" class="pronunciation-phoneme-strip hidden"
                   aria-label="Last attempt phoneme breakdown"></div>
+                <div id="incorrect-screen-override-box" class="incorrect-screen-override-box hidden" role="group"
+                  aria-label="Override AI evaluation">
+                  <span class="incorrect-screen-override-label">Was any of your answers correct?</span>
+                  <span id="incorrect-screen-override-voice-hint" class="incorrect-screen-override-voice-hint hidden"
+                    aria-live="polite">Listening — say &ldquo;Yes&rdquo; or &ldquo;No&rdquo;</span>
+                  <div class="incorrect-screen-override-actions">
+                    <button id="incorrect-screen-override-yes-btn" class="modal-btn incorrect-override-yes-btn"
+                      type="button">Yes</button>
+                    <button id="incorrect-screen-override-no-btn" class="modal-btn incorrect-override-no-btn"
+                      type="button">No</button>
+                  </div>
+                </div>
                 <div class="incorrect-screen-actions">
                   <button id="incorrect-screen-play-spanish-btn" class="settings-test-btn" type="button"
                     title="Hear the correct Spanish pronunciation">Hear Spanish</button>
@@ -618,7 +669,7 @@
     </section>
 
     <!-- View 3: Stats Calendar & Item Mastery Table -->
-    <section id="view-stats" class="view-pane stats-section hidden" aria-label="Calendar and Stats">
+    <section id="view-stats" class="view-pane stats-section hidden" aria-label="Stats">
       <div id="stats-panel" class="stats-panel">
         <div class="stats-header-bar">
           <div class="stats-header-top">
@@ -728,6 +779,7 @@
               <button id="stats-scope-extensions" class="stats-scope-btn" type="button"
                 aria-pressed="false">Extensions</button>
               <button id="stats-scope-banned" class="stats-scope-btn" type="button" aria-pressed="false">Banned</button>
+              <button id="stats-scope-trashed" class="stats-scope-btn" type="button" aria-pressed="false">Trashed</button>
             </div>
           </div>
 
@@ -836,6 +888,14 @@
       </div>
     </section>
 
+    <!-- View 4: Recap (Struggling Questions & Teaching Breakdown) -->
+    <section id="view-recap" class="view-pane hidden" aria-label="Recap">
+      <div class="path-card recap-card">
+        <div id="recap-body" class="recap-body"></div>
+      </div>
+    </section>
+    </div>
+
     <!-- Joyful Journey Stamp Notification -->
     <div id="achievement-toast" class="achievement-toast hidden" role="status" aria-live="polite">
       <div id="achievement-toast-icon" class="achievement-toast-icon" aria-hidden="true">🔥</div>
@@ -843,6 +903,16 @@
         <span class="achievement-toast-kicker">Passport Stamp Earned!</span>
         <strong id="achievement-toast-title" class="achievement-toast-title">Flame Keeper · Stamp 1/5</strong>
         <span id="achievement-toast-desc" class="achievement-toast-desc">You lit up your daily Spanish rhythm!</span>
+      </div>
+    </div>
+
+    <!-- Drill Confidence Grown Notification -->
+    <div id="confidence-grown-toast" class="confidence-grown-toast hidden" role="status" aria-live="polite">
+      <div class="confidence-grown-toast-icon" aria-hidden="true">✨</div>
+      <div class="confidence-grown-toast-body">
+        <span class="confidence-grown-toast-kicker">Drill Mastery · 5/5 Correct</span>
+        <strong class="confidence-grown-toast-title">Your confidence has grown</strong>
+        <span id="confidence-grown-toast-desc" class="confidence-grown-toast-desc">Removed from Drill until missed again in Play.</span>
       </div>
     </div>
 
@@ -882,9 +952,10 @@
     <div id="subject-complete-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true"
       aria-labelledby="subject-complete-title">
       <div class="modal-card">
-        <span class="placeholder-tag" id="subject-complete-tag">Subject Complete</span>
+        <span class="placeholder-tag" id="subject-complete-tag">Series Unlocked</span>
         <h2 id="subject-complete-title" class="modal-title">A1.1 Greetings Complete</h2>
         <p id="subject-complete-desc" class="modal-desc"></p>
+        <div id="subject-complete-unlock-details" class="subject-complete-unlock-details hidden"></div>
         <div class="modal-actions">
           <button id="subject-complete-stay-btn" class="modal-btn" type="button">Keep Practicing</button>
           <button id="subject-complete-next-btn" class="modal-btn modal-btn-primary" type="button">Start
@@ -953,14 +1024,13 @@
     aria-labelledby="topic-exam-failed-title">
     <div class="modal-card modal-card--educate topic-exam-failed-card">
       <div class="stage-award-hero">
-        <span class="placeholder-tag topic-exam-fail-tag">Final Exam · 90% Required</span>
+        <span class="placeholder-tag topic-exam-fail-tag">Final Exam · 85% Required</span>
         <h2 id="topic-exam-failed-title" class="modal-title">Topic Exam Not Passed</h2>
         <p id="topic-exam-failed-desc" class="modal-desc"></p>
       </div>
       <div id="topic-exam-failed-stats" class="stage-award-stats-grid"></div>
       <div class="modal-actions">
-        <button id="topic-exam-retake-btn" class="modal-btn modal-btn-primary" type="button">Retake Exam (0/30)
-          →</button>
+        <button id="topic-exam-retake-btn" class="modal-btn modal-btn-primary" type="button">Retake Exam →</button>
       </div>
     </div>
   </div>
@@ -986,6 +1056,7 @@
         <p id="stage-award-subtitle" class="modal-desc"></p>
       </div>
       <div id="stage-award-stats" class="stage-award-stats-grid"></div>
+      <div id="stage-award-unlock-box" class="stage-award-unlock-box hidden"></div>
       <div id="stage-award-skills" class="stage-award-skills"></div>
       <div class="modal-actions">
         <button id="stage-award-continue-btn" class="modal-btn modal-btn-primary" type="button">See New Words →</button>
@@ -1004,6 +1075,7 @@
         </div>
       </div>
       <p id="next-stage-preview-subtitle" class="modal-desc"></p>
+      <div id="next-stage-req-callout" class="next-stage-req-callout hidden"></div>
       <div id="next-stage-preview-body" class="stage-seen-modal-body"></div>
       <div class="modal-actions">
         <button id="next-stage-preview-start-btn" class="modal-btn modal-btn-primary" type="button">Start Stage
@@ -1141,7 +1213,7 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=33"></script>
+  <script type="module" src="app.js?v=78"></script>
 </body>
 
 </html>

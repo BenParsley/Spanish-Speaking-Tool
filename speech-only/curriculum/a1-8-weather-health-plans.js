@@ -3,7 +3,7 @@ export const meta = {
   a1Code: 'A1.8',
   label: 'A1.8 Weather, Health & Plans',
   active: true,
-  subtitle: 'Unit 8/8 · Weather, dates, health, future plans, past, and connectors.',
+  subtitle: 'Unit 8/10 · Weather, dates, health, future plans, past, and connectors.',
   description: 'Weather, calendar, pharmacy/doctor, near future, past, and connectors.',
   grammarTitle: 'Unit 8 Grammar Notes',
   grammarRules: [
@@ -33,7 +33,7 @@ export const meta = {
       shortTitle: 'Future, Past & Connectors',
       label: 'Stage 3/3: Future, Past & Connectors',
       desc: '"Voy a...", "ayer fui/compré/comí", and connectors.',
-      hint: 'Finish Stage 3 to complete the A1 Curriculum.',
+      hint: 'Pass Stage 3 to unlock the Final Exam.',
       focusRule: 'Future = "voy a + verb"; Past yo = "fui, -é, -í"; connect with "porque" & "pero".'
     }
   ]

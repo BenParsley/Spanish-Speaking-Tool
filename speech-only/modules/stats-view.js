@@ -68,6 +68,7 @@ import {
   statsScopeBaseBtn,
   statsScopeBothBtn,
   statsScopeExtensionsBtn,
+  statsScopeTrashedBtn,
   statsSubjectFilterEl,
   statsTabAchievementsBtn,
   statsTabCalendarBtn,
@@ -79,7 +80,7 @@ import {
   statsTbodyEl,
   statsTrendsViewEl
 } from './dom.js';
-import { state } from './state.js';
+import { isWordTrashed, state, untrashWord } from './state.js';
 import {
   FULL_MONTHS,
   SHORT_MONTHS,
@@ -331,10 +332,56 @@ export function generateDailyReflectionNote(dateKey, dayStats, studySeconds, sco
   return parts.join(' ');
 }
 
+function getDailyExamSummary(dateKey) {
+  const raw = Array.isArray(state.dailyExamAttempts?.[dateKey]) ? state.dailyExamAttempts[dateKey] : [];
+  const groupMap = new Map();
+  raw.forEach((entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const catId = entry.catId || 'unknown';
+    const unitLabel = CATEGORIES[catId]?.label || entry.unitLabel || catId;
+    const unitCode = CATEGORIES[catId]?.a1Code || unitLabel.split(/\s+/)[0] || catId;
+    if (!groupMap.has(catId)) {
+      groupMap.set(catId, {
+        catId,
+        unitCode,
+        unitLabel,
+        attempts: [],
+        passed: false,
+        bestPct: 0
+      });
+    }
+    const g = groupMap.get(catId);
+    const total = Math.max(0, Math.floor(Number(entry.total) || 0));
+    const correct = Math.min(total, Math.max(0, Math.floor(Number(entry.correct) || 0)));
+    const pct = Number.isFinite(Number(entry.pct))
+      ? Math.min(100, Math.max(0, Math.round(Number(entry.pct))))
+      : (total > 0 ? Math.round((correct / total) * 100) : 0);
+    const passed = Boolean(entry.passed);
+    g.attempts.push({
+      correct,
+      total,
+      pct,
+      passed,
+      timestamp: Number(entry.timestamp) || 0
+    });
+    if (passed) g.passed = true;
+    if (pct > g.bestPct) g.bestPct = pct;
+  });
+
+  const groups = Array.from(groupMap.values()).map((g) => ({
+    ...g,
+    attemptCount: g.attempts.length
+  }));
+  const totalAttempts = groups.reduce((sum, g) => sum + g.attemptCount, 0);
+  const passedExamsCount = groups.filter((g) => g.passed).length;
+  return { totalAttempts, passedExamsCount, groups };
+}
+
 export function renderStatsCalendarDayDetail(dateKey, dailyStats) {
   if (!statsCalDetailEl) return;
   const dayStats = dailyStats?.[dateKey] || { correct: 0, incorrect: 0, total: 0 };
   const studySeconds = Number(state.dailyActiveSeconds?.[dateKey]) || 0;
+  const examSummary = getDailyExamSummary(dateKey);
   const scope = getStatsForScope(dateKey);
   const pct = dayStats.total > 0 ? Math.round((dayStats.correct / dayStats.total) * 100) : 0;
   const timeGoalReached = studySeconds >= DAILY_TIME_GOAL_SECONDS;
@@ -344,7 +391,7 @@ export function renderStatsCalendarDayDetail(dateKey, dailyStats) {
 
   const badgeText = goalReached
     ? 'Goal Reached'
-    : dayStats.total > 0 || studySeconds > 0
+    : dayStats.total > 0 || studySeconds > 0 || examSummary.totalAttempts > 0
       ? 'In Progress'
       : 'No Activity';
 
@@ -422,12 +469,55 @@ export function renderStatsCalendarDayDetail(dateKey, dailyStats) {
   const { byDate: newWordsByDate } = computeDailyNewWordsMap();
   const dayNewWords = Number(newWordsByDate[dateKey]) || 0;
 
+  const examSectionHTML =
+    examSummary.groups.length > 0
+      ? `<div class="breakdown-section-card exam-day-section-card">
+          <div class="breakdown-section-title">Exams</div>
+          <div class="exam-day-list">${examSummary.groups
+            .map((g) => {
+              const attemptWord = g.attemptCount === 1 ? 'attempt' : 'attempts';
+              const statusText = g.passed ? 'Passed ✓' : 'Not Passed';
+              const statusCls = g.passed ? 'is-passed' : 'is-failed';
+              const scoreChipsHTML = g.attempts
+                .map((att, idx) => {
+                  const chipCls = att.passed ? 'is-passed' : 'is-failed';
+                  return `<span class="exam-score-chip ${chipCls}"><span class="exam-score-num">#${idx + 1}</span> <strong>${att.pct}%</strong> <span class="exam-score-raw">(${att.correct}/${att.total})</span> <span class="exam-score-mark" aria-hidden="true">${att.passed ? '✓' : '✕'}</span></span>`;
+                })
+                .join('');
+              const scoreLabel = g.attemptCount > 1 ? `Best ${g.bestPct}%` : `${g.bestPct}%`;
+              return `
+                <div class="exam-day-row ${statusCls}">
+                  <div class="exam-day-row-head">
+                    <span class="exam-day-name">${escapeHtmlText(g.unitLabel)} — Final Exam</span>
+                    <div class="exam-day-badges">
+                      <span class="exam-day-pct-pill ${statusCls}">${scoreLabel}</span>
+                      <span class="exam-day-attempts-pill">${g.attemptCount} ${attemptWord}</span>
+                      <span class="exam-day-status-pill ${statusCls}">${statusText}</span>
+                    </div>
+                  </div>
+                  <div class="exam-day-scores">${scoreChipsHTML}</div>
+                </div>
+              `;
+            })
+            .join('')}</div>
+        </div>`
+      : '';
+
   const pronBit = dayPronAvg >= 0 ? ` · Avg pron ${dayPronAvg}%` : (allTimePron.avg >= 0 ? ` · All-time pron ${allTimePron.avg}%` : '');
   const newBit = dayNewWords > 0 ? ` · ${dayNewWords} new` : '';
+  const examBit =
+    examSummary.groups.length > 0
+      ? ` · ${examSummary.groups
+          .map((g) => {
+            const attNote = g.attemptCount > 1 ? ` (${g.attemptCount} tries)` : '';
+            return `${g.unitLabel} Exam: ${g.bestPct}%${g.passed ? ' ✓' : ''}${attNote}`;
+          })
+          .join(', ')}`
+      : '';
   const timeBit = `${formatDurationSeconds(studySeconds)}/30m${timeGoalReached ? ' ✓' : ''}`;
   const summaryText =
-    dayStats.total > 0 || studySeconds > 0 || dayNewWords > 0
-      ? `${timeBit} · ${dayStats.correct}/${DAILY_CORRECT_GOAL} correct · ${dayStats.total}/${DAILY_TOTAL_GOAL} total (${pct}%)${newBit}${pronBit}`
+    dayStats.total > 0 || studySeconds > 0 || dayNewWords > 0 || examSummary.totalAttempts > 0
+      ? `${timeBit} · ${dayStats.correct}/${DAILY_CORRECT_GOAL} correct · ${dayStats.total}/${DAILY_TOTAL_GOAL} total (${pct}%)${newBit}${examBit}${pronBit}`
       : 'No study recorded';
   const isOpen = Boolean(statsCalendarState.detailOpen);
 
@@ -475,6 +565,8 @@ export function renderStatsCalendarDayDetail(dateKey, dailyStats) {
             <span class="breakdown-stat-sub">${escapeHtmlText(dayPronSub)}</span>
           </div>
         </div>
+
+        ${examSectionHTML}
 
         <div class="stats-cal-reflection-card">
           <span class="stats-cal-reflection-label">Reflection &amp; Where to Improve</span>
@@ -530,7 +622,9 @@ function setCalendarDetailOpen(nextOpen) {
 export function buildCalendarDayCellHTML(dateKey, dayNum, dailyStats, todayKey, isOutsideMonth = false) {
   const s = dailyStats[dateKey] || { correct: 0, incorrect: 0, total: 0 };
   const secs = Number(state.dailyActiveSeconds?.[dateKey]) || 0;
-  const hasActivity = s.total > 0 || secs > 0;
+  const examSummary = getDailyExamSummary(dateKey);
+  const hasExam = examSummary.totalAttempts > 0;
+  const hasActivity = s.total > 0 || secs > 0 || hasExam;
   const timeGoalReached = secs >= DAILY_TIME_GOAL_SECONDS;
   const goalReached =
     s.correct >= DAILY_CORRECT_GOAL || s.total >= DAILY_TOTAL_GOAL || timeGoalReached;
@@ -569,6 +663,18 @@ export function buildCalendarDayCellHTML(dateKey, dayNum, dailyStats, todayKey, 
           ? 'Active'
           : '—';
 
+  const examBadgeHTML = hasExam
+    ? `<div class="stats-cal-day-exams">${examSummary.groups
+        .slice(0, 2)
+        .map((g) => {
+          const clsExam = g.passed ? 'is-passed' : 'is-failed';
+          const mark = g.passed ? ' ✓' : '';
+          const tip = `${g.unitLabel} Final Exam: ${g.bestPct}% (${g.passed ? 'Passed' : 'Not Passed'}, ${g.attemptCount} ${g.attemptCount === 1 ? 'attempt' : 'attempts'})`;
+          return `<span class="stats-cal-day-exam ${clsExam}" title="${escapeHtmlText(tip)}">${escapeHtmlText(g.unitCode)} · ${g.bestPct}%${mark}</span>`;
+        })
+        .join('')}${examSummary.groups.length > 2 ? `<span class="stats-cal-day-exam is-more">+${examSummary.groups.length - 2}</span>` : ''}</div>`
+    : '';
+
   return `
     <button type="button" class="${cls}" data-cal-date="${dateKey}" aria-pressed="${dateKey === statsCalendarState.selectedDateKey}"${isPastEmpty ? ' disabled aria-disabled="true"' : ''}>
       <div class="stats-cal-day-top">
@@ -576,6 +682,7 @@ export function buildCalendarDayCellHTML(dateKey, dayNum, dailyStats, todayKey, 
         ${timeText ? `<span class="stats-cal-day-time">${escapeHtmlText(timeText)}</span>` : ''}
       </div>
       <div class="stats-cal-day-progress">
+        ${examBadgeHTML}
         <span class="stats-cal-day-meta">${escapeHtmlText(metaText)}</span>
         ${hasActivity ? `<div class="stats-cal-day-bar" aria-hidden="true"><div class="stats-cal-day-bar-fill" style="width: ${Math.round(pctFill)}%"></div></div>` : ''}
       </div>
@@ -671,6 +778,11 @@ export function renderStatsCalendarPicker(dailyStats) {
     });
     Object.entries(state.dailyActiveSeconds || {}).forEach(([dk, sec]) => {
       if ((Number(sec) || 0) > 0 && dk.startsWith(`${pYear}-`)) {
+        monthsWithActivity.add(Number(dk.slice(5, 7)) - 1);
+      }
+    });
+    Object.entries(state.dailyExamAttempts || {}).forEach(([dk, list]) => {
+      if (Array.isArray(list) && list.length > 0 && dk.startsWith(`${pYear}-`)) {
         monthsWithActivity.add(Number(dk.slice(5, 7)) - 1);
       }
     });
@@ -1878,7 +1990,10 @@ export function buildStatsTable(animate = true) {
   });
 
   const isBannedScope = statsCalendarState.tableScope === 'banned';
+  const isTrashedScope = statsCalendarState.tableScope === 'trashed';
   const curSeq = Number(state.sessionQuestionSeq) || 0;
+  const getRowTrashKey = (row) => (row.item ? String(row.key) : `num:${row.key}`);
+  const isRowTrashed = (row) => isWordTrashed(getRowTrashKey(row));
   const getActiveBanRemaining = (row) => {
     const baseKey = row.item ? `${row.catId}:${row.key}` : `numbers:${row.key}`;
     const untilSeq = Number(state.skipCooldownUntilByKey?.[baseKey]) || 0;
@@ -1901,17 +2016,23 @@ export function buildStatsTable(animate = true) {
     );
   };
 
-  const displayRows = isBannedScope ? rawRows.filter(isRowFlaggedBanned) : rawRows;
+  const displayRows = isTrashedScope
+    ? rawRows.filter(isRowTrashed)
+    : isBannedScope
+      ? rawRows.filter(isRowFlaggedBanned)
+      : rawRows;
 
-  const practicedBaseCount = isBannedScope
+  const practicedBaseCount = isTrashedScope || isBannedScope
     ? displayRows.length
     : rawRows.filter(
         (r) => (Number(r.entry.correct) || 0) + (Number(r.entry.incorrect) || 0) + (Number(r.entry.skipped) || 0) > 0
       ).length;
   if (statsBaseCountBadgeEl) {
-    statsBaseCountBadgeEl.textContent = isBannedScope
-      ? `${displayRows.length} flagged`
-      : `${practicedBaseCount} practiced`;
+    statsBaseCountBadgeEl.textContent = isTrashedScope
+      ? `${displayRows.length} trashed`
+      : isBannedScope
+        ? `${displayRows.length} flagged`
+        : `${practicedBaseCount} practiced`;
   }
 
   const hasAnyData = practicedBaseCount > 0;
@@ -1922,9 +2043,11 @@ export function buildStatsTable(animate = true) {
     statsEmptyStateEl.classList.remove('hidden');
     const emptyTitleEl = statsEmptyStateEl.querySelector('.stats-empty-title');
     if (emptyTitleEl) {
-      emptyTitleEl.textContent = isBannedScope
-        ? 'No banned or frequently skipped words yet.'
-        : 'No recorded answers yet.';
+      emptyTitleEl.textContent = isTrashedScope
+        ? 'No trashed words yet.'
+        : isBannedScope
+          ? 'No banned or frequently skipped words yet.'
+          : 'No recorded answers yet.';
     }
     sortHeaderBtns.forEach((b) => {
       b.disabled = true;
@@ -1994,12 +2117,17 @@ export function buildStatsTable(animate = true) {
     const c = Number(entry.correct) || 0;
     const inc = Number(entry.incorrect) || 0;
     const skipped = Math.max(0, Math.floor(Number(entry.skipped) || 0));
+    const trashKey = getRowTrashKey(row);
+    const trashed = isWordTrashed(trashKey);
     const activeBanRem = getActiveBanRemaining(row);
     const banPillHTML = activeBanRem > 0
       ? `<span class="stats-banned-pill" title="Banned for the next ${activeBanRem} question${activeBanRem === 1 ? '' : 's'}">Banned · ${activeBanRem}q</span>`
       : (Number(entry.banCount) || 0) > 0
         ? `<span class="stats-banned-pill" title="Previously banned ${entry.banCount} time${entry.banCount === 1 ? '' : 's'}">Banned ×${entry.banCount}</span>`
         : '';
+    const trashPillHTML = trashed
+      ? `<span class="stats-trashed-pill" title="Excluded from future questions">Trashed</span><button type="button" class="stats-untrash-btn" data-untrash-word="${escapeHtmlText(trashKey)}" title="Restore word to practice">Restore</button>`
+      : '';
     const conf = getConfidenceTierInfo(row.key);
     entry.confidence = conf.label;
     const tr = document.createElement('tr');
@@ -2032,7 +2160,7 @@ export function buildStatsTable(animate = true) {
       ? `<div class="stats-var-pill-wrap"><button type="button" class="vocab-var-pill stats-var-pill${isDrawerOpen ? ' is-open' : ''}" data-toggle-stats-fills="${escapeHtmlText(row.key)}" aria-expanded="${isDrawerOpen}">${row.practicedVariations}/${row.variationCount} ${row.variationKind === 'options' ? 'options' : 'variations'} ${isDrawerOpen ? '▴' : '▾'}</button></div>`
       : '';
     tr.innerHTML = `
-      <td class="stats-item-cell">${escapeHtmlText(row.col1)}${banPillHTML}${varPillHTML}</td>
+      <td class="stats-item-cell">${escapeHtmlText(row.col1)}${banPillHTML}${trashPillHTML}${varPillHTML}</td>
       <td>${escapeHtmlText(row.col2)}</td>
       <td class="num-col stats-correct-cell" data-role="correct">${c}</td>
       <td class="num-col stats-incorrect-cell" data-role="incorrect">${inc}</td>
@@ -2078,12 +2206,17 @@ export function syncStatsTableScopeUI() {
     statsScopeBannedBtn.classList.toggle('active', active);
     statsScopeBannedBtn.setAttribute('aria-pressed', String(active));
   }
+  if (statsScopeTrashedBtn) {
+    const active = scope === 'trashed';
+    statsScopeTrashedBtn.classList.toggle('active', active);
+    statsScopeTrashedBtn.setAttribute('aria-pressed', String(active));
+  }
   if (statsBaseSectionEl) {
     statsBaseSectionEl.classList.toggle('hidden', scope === 'extensions');
-    statsBaseSectionEl.classList.toggle('is-sole-table', scope === 'base' || scope === 'banned');
+    statsBaseSectionEl.classList.toggle('is-sole-table', scope === 'base' || scope === 'banned' || scope === 'trashed');
   }
   if (statsExtensionsSectionEl) {
-    statsExtensionsSectionEl.classList.toggle('hidden', scope === 'base' || scope === 'banned');
+    statsExtensionsSectionEl.classList.toggle('hidden', scope === 'base' || scope === 'banned' || scope === 'trashed');
     statsExtensionsSectionEl.classList.toggle('is-sole-table', scope === 'extensions');
   }
 }
@@ -2261,6 +2394,15 @@ function buildStatsFillDrawerHTML(item, variationKind) {
 export function initStatsView() {
   if (statsTbodyEl) {
     statsTbodyEl.addEventListener('click', (e) => {
+      const untrashBtn = e.target.closest('[data-untrash-word]');
+      if (untrashBtn) {
+        e.stopPropagation();
+        const trashKey = untrashBtn.dataset.untrashWord;
+        if (!trashKey) return;
+        untrashWord(trashKey);
+        buildStatsTable(false);
+        return;
+      }
       const btn = e.target.closest('[data-toggle-stats-fills]');
       if (!btn) return;
       e.stopPropagation();
@@ -2306,31 +2448,37 @@ export function initStatsView() {
 
   if (statsScopeBothBtn) {
     statsScopeBothBtn.addEventListener('click', () => {
-      const wasBanned = statsCalendarState.tableScope === 'banned';
+      const needsRebuild = statsCalendarState.tableScope === 'banned' || statsCalendarState.tableScope === 'trashed';
       statsCalendarState.tableScope = 'both';
-      if (wasBanned) buildStatsTable(false);
+      if (needsRebuild) buildStatsTable(false);
       else syncStatsTableScopeUI();
     });
   }
   if (statsScopeBaseBtn) {
     statsScopeBaseBtn.addEventListener('click', () => {
-      const wasBanned = statsCalendarState.tableScope === 'banned';
+      const needsRebuild = statsCalendarState.tableScope === 'banned' || statsCalendarState.tableScope === 'trashed';
       statsCalendarState.tableScope = 'base';
-      if (wasBanned) buildStatsTable(false);
+      if (needsRebuild) buildStatsTable(false);
       else syncStatsTableScopeUI();
     });
   }
   if (statsScopeExtensionsBtn) {
     statsScopeExtensionsBtn.addEventListener('click', () => {
-      const wasBanned = statsCalendarState.tableScope === 'banned';
+      const needsRebuild = statsCalendarState.tableScope === 'banned' || statsCalendarState.tableScope === 'trashed';
       statsCalendarState.tableScope = 'extensions';
-      if (wasBanned) buildStatsTable(false);
+      if (needsRebuild) buildStatsTable(false);
       else syncStatsTableScopeUI();
     });
   }
   if (statsScopeBannedBtn) {
     statsScopeBannedBtn.addEventListener('click', () => {
       statsCalendarState.tableScope = 'banned';
+      buildStatsTable(false);
+    });
+  }
+  if (statsScopeTrashedBtn) {
+    statsScopeTrashedBtn.addEventListener('click', () => {
+      statsCalendarState.tableScope = 'trashed';
       buildStatsTable(false);
     });
   }

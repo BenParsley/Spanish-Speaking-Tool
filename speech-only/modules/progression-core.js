@@ -1,4 +1,4 @@
-import { CATEGORIES, CATEGORY_ORDER } from '../curriculum/index.js';
+import { CATEGORIES, CATEGORY_ORDER, getTopicExamQuestionCount } from '../curriculum/index.js';
 
 export const SKILL_PILLARS = ['read', 'write', 'listen', 'speak'];
 
@@ -16,8 +16,9 @@ export const PRESET_VOLUME_MULTIPLIER = 2;
 export const PRESET_WINDOW_MULTIPLIER = 1.5;
 export const STAGE_ITEM_MIN_CORRECT = 8;
 export const STAGE_PHRASE_MULTIPLIER = 2;
-export const TOPIC_EXAM_QUESTION_COUNT = 30;
-export const TOPIC_EXAM_MIN_ACCURACY = 90;
+export const TOPIC_EXAM_QUESTION_COUNT = 30; // Legacy fallback constant; use getTopicExamQuestionCount(catId, trashedWords)
+export const TOPIC_EXAM_MIN_ACCURACY = 85;
+export { getTopicExamQuestionCount };
 
 export function getNumbersStageEffectiveItemCount(stageIndex) {
   // Stage 1 (0-100) & Stage 5 (Mixed A1 Contexts) are broader (15); Stages 2-4 are focused contexts (12)

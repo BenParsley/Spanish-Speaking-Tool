@@ -1,6 +1,6 @@
 // Shared, grammatically tagged Panamanian Spanish A1 fill-word banks.
 // Used by curriculum/structure-engine.js to dynamically generate thousands of
-// natural, grammatically accurate Panamanian Spanish sentences across all 8 units.
+// natural, grammatically accurate Panamanian Spanish sentences across all 10 units.
 
 export const FILL_BANKS = {
   // ===== A1.1 GREETINGS & SURVIVAL =====
@@ -875,5 +875,168 @@ export const FILL_BANKS = {
     { id: 'oculista', es: 'un oculista', en: 'an eye doctor' },
     { id: 'cardiologo', es: 'un cardiólogo', en: 'a cardiologist' },
     { id: 'dermatologo', es: 'un dermatólogo', en: 'a dermatologist' }
+  ],
+
+  // ===== A1.9 QUESTIONS, CALENDAR & DETAILS =====
+  cuantos_nouns: [
+    { id: 'boletos', es: 'boletos', en: 'tickets', g: 'm' },
+    { id: 'dias', es: 'días', en: 'days', g: 'm' },
+    { id: 'minutos', es: 'minutos', en: 'minutes', g: 'm' },
+    { id: 'dolares', es: 'dólares', en: 'dollars', g: 'm' },
+    { id: 'platos', es: 'platos', en: 'plates', g: 'm' },
+    { id: 'vasos', es: 'vasos', en: 'glasses', g: 'm' },
+    { id: 'personas', es: 'personas', en: 'people', g: 'f' },
+    { id: 'horas', es: 'horas', en: 'hours', g: 'f' },
+    { id: 'habitaciones', es: 'habitaciones', en: 'rooms', g: 'f' },
+    { id: 'maletas', es: 'maletas', en: 'suitcases', g: 'f' },
+    { id: 'empanadas', es: 'empanadas', en: 'empanadas', g: 'f' },
+    { id: 'botellas', es: 'botellas de agua', en: 'bottles of water', g: 'f' }
+  ],
+
+  spelling_targets: [
+    { id: 'tu_nombre', es: 'tu nombre', en: 'your name' },
+    { id: 'tu_apellido', es: 'tu apellido', en: 'your last name' },
+    { id: 'su_correo', es: 'su correo electrónico', en: 'your email' },
+    { id: 'esa_palabra', es: 'esa palabra', en: 'that word' },
+    { id: 'esta_calle', es: 'esta calle', en: 'this street' },
+    { id: 'el_hotel', es: 'el nombre del hotel', en: 'the hotel name' },
+    { id: 'tu_ciudad', es: 'tu ciudad', en: 'your city' },
+    { id: 'ese_barrio', es: 'ese barrio', en: 'that neighborhood' },
+    { id: 'ese_plato', es: 'ese plato', en: 'that dish' },
+    { id: 'tu_direccion', es: 'tu dirección', en: 'your address' }
+  ],
+
+  calendar_dates: [
+    { id: '1_ene', es: 'primero de enero', en: 'January first' },
+    { id: '14_feb', es: 'catorce de febrero', en: 'February fourteenth' },
+    { id: '20_mar', es: 'veinte de marzo', en: 'March twentieth' },
+    { id: '10_abr', es: 'diez de abril', en: 'April tenth' },
+    { id: '1_may', es: 'primero de mayo', en: 'May first' },
+    { id: '21_jun', es: 'veintiuno de junio', en: 'June twenty-first' },
+    { id: '4_jul', es: 'cuatro de julio', en: 'July fourth' },
+    { id: '15_ago', es: 'quince de agosto', en: 'August fifteenth' },
+    { id: '12_sep', es: 'doce de septiembre', en: 'September twelfth' },
+    { id: '31_oct', es: 'treinta y uno de octubre', en: 'October thirty-first' },
+    { id: '3_nov', es: 'tres de noviembre', en: 'November third' },
+    { id: '25_dic', es: 'veinticinco de diciembre', en: 'December twenty-fifth' }
+  ],
+
+  everyday_objects: [
+    { id: 'telefono', es: 'mi teléfono', en: 'my phone', g: 'm', num: 's' },
+    { id: 'cargador', es: 'mi cargador', en: 'my charger', g: 'm', num: 's' },
+    { id: 'libro', es: 'el libro', en: 'the book', g: 'm', num: 's' },
+    { id: 'pasaporte', es: 'el pasaporte', en: 'the passport', g: 'm', num: 's' },
+    { id: 'mochila', es: 'la mochila', en: 'the backpack', g: 'f', num: 's' },
+    { id: 'cartera', es: 'la cartera', en: 'the wallet', g: 'f', num: 's' },
+    { id: 'llaves', es: 'las llaves', en: 'the keys', g: 'f', num: 'p' },
+    { id: 'lentes', es: 'mis lentes', en: 'my glasses', g: 'm', num: 'p' },
+    { id: 'zapatos', es: 'los zapatos', en: 'the shoes', g: 'm', num: 'p' }
+  ],
+
+  place_prepositions: [
+    { id: 'encima_mesa', es: 'encima de la mesa', en: 'on top of the table' },
+    { id: 'debajo_silla', es: 'debajo de la silla', en: 'under the chair' },
+    { id: 'dentro_mochila', es: 'dentro de la mochila', en: 'inside the backpack' },
+    { id: 'al_lado_cama', es: 'al lado de la cama', en: 'next to the bed' },
+    { id: 'detras_puerta', es: 'detrás de la puerta', en: 'behind the door' },
+    { id: 'delante_tele', es: 'delante del televisor', en: 'in front of the TV' },
+    { id: 'en_cocina', es: 'en la cocina', en: 'in the kitchen' },
+    { id: 'en_carro', es: 'en el carro', en: 'in the car' }
+  ],
+
+  demonstrative_items: [
+    { id: 'libro', es: 'libro', en: 'book', g: 'm', num: 's' },
+    { id: 'cafe', es: 'café', en: 'coffee', g: 'm', num: 's' },
+    { id: 'sombrero', es: 'sombrero', en: 'hat', g: 'm', num: 's' },
+    { id: 'restaurante', es: 'restaurante', en: 'restaurant', g: 'm', num: 's' },
+    { id: 'camisa', es: 'camisa', en: 'shirt', g: 'f', num: 's' },
+    { id: 'mochila', es: 'mochila', en: 'backpack', g: 'f', num: 's' },
+    { id: 'playa', es: 'playa', en: 'beach', g: 'f', num: 's' },
+    { id: 'comida', es: 'comida', en: 'food', g: 'f', num: 's' },
+    { id: 'zapatos', es: 'zapatos', en: 'shoes', g: 'm', num: 'p' },
+    { id: 'lentes', es: 'lentes', en: 'glasses', g: 'm', num: 'p' },
+    { id: 'empanadas', es: 'empanadas', en: 'empanadas', g: 'f', num: 'p' },
+    { id: 'fotos', es: 'fotos', en: 'photos', g: 'f', num: 'p' }
+  ],
+
+  // ===== A1.10 FREE TIME & CONVERSATION =====
+  hobbies_infinitive: [
+    { id: 'leer', es: 'leer libros', en: 'read books' },
+    { id: 'peliculas', es: 'ver películas', en: 'watch movies' },
+    { id: 'musica', es: 'escuchar música', en: 'listen to music' },
+    { id: 'cocinar', es: 'cocinar en casa', en: 'cook at home' },
+    { id: 'caminar', es: 'caminar por la Cinta Costera', en: 'walk along the Cinta Costera' },
+    { id: 'nadar', es: 'nadar en el mar', en: 'swim in the sea' },
+    { id: 'fotos', es: 'tomar fotos', en: 'take photos' },
+    { id: 'viajar', es: 'viajar por Panamá', en: 'travel around Panama' },
+    { id: 'futbol', es: 'jugar fútbol', en: 'play soccer' },
+    { id: 'guitarra', es: 'tocar la guitarra', en: 'play the guitar' },
+    { id: 'correr', es: 'correr en el parque', en: 'run in the park' },
+    { id: 'bailar', es: 'bailar salsa', en: 'dance salsa' }
+  ],
+
+  sports_games: [
+    { id: 'futbol', es: 'fútbol', en: 'soccer' },
+    { id: 'beisbol', es: 'béisbol', en: 'baseball' },
+    { id: 'baloncesto', es: 'baloncesto', en: 'basketball' },
+    { id: 'tenis', es: 'tenis', en: 'tennis' },
+    { id: 'voleibol', es: 'voleibol', en: 'volleyball' },
+    { id: 'ajedrez', es: 'ajedrez', en: 'chess' },
+    { id: 'cartas', es: 'cartas', en: 'cards' },
+    { id: 'domino', es: 'dominó', en: 'dominoes' },
+    { id: 'golf', es: 'golf', en: 'golf' },
+    { id: 'padel', es: 'pádel', en: 'padel' }
+  ],
+
+  invitation_places: [
+    { id: 'cine', es: 'al cine', en: 'to the movies' },
+    { id: 'playa', es: 'a la playa', en: 'to the beach' },
+    { id: 'casco', es: 'a Casco Viejo', en: 'to Casco Viejo' },
+    { id: 'parque', es: 'al parque', en: 'to the park' },
+    { id: 'cafe', es: 'a tomar un café', en: 'to get a coffee' },
+    { id: 'cenar', es: 'a cenar', en: 'to dinner' },
+    { id: 'mercado', es: 'al Mercado de Mariscos', en: 'to the Fish Market' },
+    { id: 'cinta', es: 'a la Cinta Costera', en: 'to the Cinta Costera' },
+    { id: 'concierto', es: 'a un concierto', en: 'to a concert' },
+    { id: 'museo', es: 'al museo', en: 'to the museum' }
+  ],
+
+  meeting_spots: [
+    { id: 'siete', es: 'a las siete en punto', en: 'at seven o\'clock' },
+    { id: 'entrada', es: 'en la entrada', en: 'at the entrance' },
+    { id: 'parque', es: 'en el parque', en: 'at the park' },
+    { id: 'cafeteria', es: 'en la cafetería', en: 'at the café' },
+    { id: 'estacion', es: 'en la estación del Metro', en: 'at the Metro station' },
+    { id: 'casco', es: 'en Casco Viejo', en: 'in Casco Viejo' },
+    { id: 'playa', es: 'en la playa', en: 'at the beach' },
+    { id: 'mediodia', es: 'al mediodía', en: 'at noon' },
+    { id: 'ocho', es: 'a las ocho de la noche', en: 'at eight at night' },
+    { id: 'restaurante', es: 'en el restaurante', en: 'at the restaurant' }
+  ],
+
+  gerund_actions: [
+    { id: 'comiendo', es: 'comiendo', en: 'eating' },
+    { id: 'trabajando', es: 'trabajando', en: 'working' },
+    { id: 'estudiando', es: 'estudiando español', en: 'studying Spanish' },
+    { id: 'aprendiendo', es: 'aprendiendo mucho', en: 'learning a lot' },
+    { id: 'caminando', es: 'caminando', en: 'walking' },
+    { id: 'cocinando', es: 'cocinando', en: 'cooking' },
+    { id: 'escuchando', es: 'escuchando música', en: 'listening to music' },
+    { id: 'tomando_cafe', es: 'tomando café', en: 'drinking coffee' },
+    { id: 'esperando', es: 'esperando el bus', en: 'waiting for the bus' },
+    { id: 'descansando', es: 'descansando', en: 'resting' }
+  ],
+
+  comparison_pairs: [
+    { id: 'casa_grande', es: 'esta casa es más grande que la otra', en: 'this house is bigger than the other one' },
+    { id: 'bus_barato', es: 'el bus es más barato que el taxi', en: 'the bus is cheaper than the taxi' },
+    { id: 'metro_rapido', es: 'el Metro es más rápido que el bus', en: 'the Metro is faster than the bus' },
+    { id: 'hotel_caro', es: 'este hotel es más caro que el otro', en: 'this hotel is more expensive than the other one' },
+    { id: 'panama_caliente', es: 'Panamá es más caliente que Londres', en: 'Panama is hotter than London' },
+    { id: 'playa_bonita', es: 'esa playa es más bonita que esta', en: 'that beach is prettier than this one' },
+    { id: 'cafe_mejor', es: 'este café es mejor que el otro', en: 'this coffee is better than the other one' },
+    { id: 'trafico_peor', es: 'el tranque hoy es peor que ayer', en: 'the traffic jam today is worse than yesterday' },
+    { id: 'clase_facil', es: 'esta lección es más fácil que la otra', en: 'this lesson is easier than the other one' },
+    { id: 'parque_cerca', es: 'el parque está más cerca que el banco', en: 'the park is closer than the bank' }
   ]
 };

@@ -22,6 +22,7 @@ import {
   getSlotConfigForItem,
   getSpeakableSpanishForItem,
   getSpanishNumber,
+  getTopicExamDeck,
   matchesSlotTemplateSpanish,
   normalizeExtensionSlug,
   normalizeWordToken,
@@ -38,6 +39,7 @@ import {
   checkZeroVolumePrompt,
   closeMutedAudioModal,
   initAudioModule,
+  playConfidenceGrownSound,
   playCorrectSound,
   playFullAnswerBonusSound,
   playIncorrectSound,
@@ -65,12 +67,15 @@ import {
   feedbackDrawerEl,
   fullAnswerRewardBannerEl,
   hintBtn,
+  hudModeBadgeEl,
+  hudOpenRecapBtn,
   incorrectScreenMemoryTipEl,
   inputShellEl,
   memoryTipCardEl,
   micBtn,
   mutedAudioModalBackdropEl,
   navPlayBtn,
+  navRecapBtn,
   navStatsBtn,
   pauseProgressBtn,
   placeholderCatDescEl,
@@ -86,6 +91,7 @@ import {
   settingsPopoverEl,
   settingsToggleBtn,
   skipQuestionBtn,
+  markCorrectBtn,
   slotExampleCueEl,
   speakBtn,
   speakBtnLabel,
@@ -104,6 +110,7 @@ import {
   typeSectionEl,
   viewPathEl,
   viewPlayEl,
+  viewRecapEl,
   viewStatsEl,
   voiceCancelBtn,
   voiceRedoBtn,
@@ -164,6 +171,11 @@ import {
   setPathExpandedUnitId
 } from './modules/path-view.js';
 import {
+  getRecapItems,
+  registerRecapViewHooks,
+  renderRecapView
+} from './modules/recap-view.js';
+import {
   createDefaultProgressionConfig,
   normalizeProgressionConfig
 } from './modules/progression-core.js';
@@ -183,6 +195,7 @@ import {
   isBlockingProgressionModalOpen,
   isTopicExamActive,
   recalibrateAllTopicsFromStats,
+  selectStageInProgression,
   syncProgressionUI,
   updateProgressionOnAnswer
 } from './modules/progression.js';
@@ -203,13 +216,17 @@ import {
 } from './modules/srs.js';
 import {
   buildProgressExportPayload,
+  clearExamSkippedQuestions,
   getActiveSkillPillars,
   getHighestUnlockedCategoryId,
   getPreviousBlockingCategory,
+  getTrashKeyForWord,
   importProgressPayload,
   isCategoryUnlocked,
   isTrackingDisabled,
+  isWordTrashed,
   persisted,
+  recordDrillCorrectConfidence,
   resetAllProgressData,
   savePersistedData,
   state
@@ -240,6 +257,7 @@ import {
   stripAccents
 } from './modules/utils.js';
 import {
+  EXAM_MAX_SPEAK_ATTEMPTS,
   MAX_SPEAK_ATTEMPTS_BEFORE_NEXT,
   cancelActiveQuestionRecording,
   commitLocalPronunciationResult,
@@ -248,6 +266,7 @@ import {
   getSpokenWordAtIndex,
   initVoiceCapture,
   isLocalScorerActive,
+  isVoiceExamCorrectCommand,
   isVoiceSkipCommand,
   playLastSubmittedAudio,
   refreshMicDeviceList,
@@ -431,33 +450,10 @@ function markSlotOptionsUsedForItem(item, meta = {}) {
   return matched;
 }
 
-function syncSlotExampleCueUI(item, slotCfg, chosen) {
+function syncSlotExampleCueUI() {
   if (!slotExampleCueEl) return;
-  if (
-    !item ||
-    !slotCfg ||
-    slotCfg.slotType !== 'spanish_options' ||
-    !Array.isArray(slotCfg.options) ||
-    slotCfg.options.length === 0
-  ) {
-    slotExampleCueEl.innerHTML = '';
-    slotExampleCueEl.classList.add('hidden');
-    return;
-  }
-  const activeChoice = chosen || slotCfg.options[0]?.es || '';
-  const exampleEn = buildFilledEnglishExampleForItem(item, activeChoice);
-  const exampleEs = getFilledSpanishForItem(item, activeChoice);
-  if (!exampleEn) {
-    slotExampleCueEl.innerHTML = '';
-    slotExampleCueEl.classList.add('hidden');
-    return;
-  }
-  if (state.practiceMode) {
-    slotExampleCueEl.innerHTML = `<span class="slot-example-badge">Optional Extension Example:</span> <span class="slot-example-phrase">"${escapeHtmlText(exampleEn)}"</span> <span class="slot-example-note">(${escapeHtmlText(exampleEs)}) · Only the base is required; add any valid extension for a bonus</span>`;
-  } else {
-    slotExampleCueEl.innerHTML = `<span class="slot-example-badge">Optional Extension Example:</span> <span class="slot-example-phrase">"${escapeHtmlText(exampleEn)}"</span> <span class="slot-example-note">· Only the base is required; include any valid Spanish extension for a bonus</span>`;
-  }
-  slotExampleCueEl.classList.remove('hidden');
+  slotExampleCueEl.innerHTML = '';
+  slotExampleCueEl.classList.add('hidden');
 }
 
 function getActivePhraseData(explicitItem = null) {
@@ -1164,7 +1160,10 @@ function enforcePracticeGateForCurrentStage() {
     return;
   }
   if (isTrackingDisabled()) return;
-  if (state.weakDrillActive || state.polishDrillActive) return;
+  if (state.recapDrillActive || state.revisionDrillActive || state.weakDrillActive || state.polishDrillActive) {
+    state.practiceMode = false;
+    return;
+  }
   const prog = getPracticeStageProgress(state.activeCategory);
   if (!prog.isComplete) {
     state.practiceMode = true;
@@ -1233,6 +1232,136 @@ function renderPracticeSpanishWords(text, activeWordIdx = -1) {
   promptSubtextEl.innerHTML = html;
 }
 
+function getActiveExamStageKey() {
+  if (!isTopicExamActive()) return '';
+  const prog = getCategoryProgress(state.activeCategory);
+  return `${state.activeCategory}:${Math.max(0, Number(prog?.stageIndex) || 0)}`;
+}
+
+function shuffleArrayCopy(arr) {
+  const copy = Array.isArray(arr) ? arr.slice() : [];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function ensureExamQueueForCurrentTopic() {
+  const activeKey = getActiveExamStageKey();
+  if (!activeKey) {
+    if (
+      (Array.isArray(state.examQueue) && state.examQueue.length > 0) ||
+      state.examQueueStageKey ||
+      state.currentExamEntry
+    ) {
+      state.examQueue = [];
+      state.examQueueStageKey = '';
+      if (state.examAskedKeys instanceof Set) {
+        state.examAskedKeys.clear();
+      }
+      state.currentExamEntry = null;
+    }
+    return [];
+  }
+  if (!(state.examAskedKeys instanceof Set)) {
+    state.examAskedKeys = new Set();
+  }
+  if (
+    state.examQueueStageKey !== activeKey ||
+    !Array.isArray(state.examQueue) ||
+    state.examQueue.length === 0
+  ) {
+    const deck = getTopicExamDeck(state.activeCategory, { trashedWords: state.trashedWords });
+    state.examQueue = shuffleArrayCopy(deck);
+    state.examQueueStageKey = activeKey;
+    state.examAskedKeys.clear();
+    state.currentExamEntry = null;
+  }
+  return state.examQueue;
+}
+
+function getExamSkipKeyForCurrentQuestion() {
+  if (isTopicExamActive() && state.currentExamEntry?.examKey) {
+    return state.currentExamEntry.examKey;
+  }
+  return getSkipCooldownKeyForCurrentQuestion();
+}
+
+function markCurrentExamEntryAsked() {
+  if (!isTopicExamActive()) return;
+  const examKey = state.currentExamEntry?.examKey || '';
+  if (!examKey) return;
+  if (!(state.examAskedKeys instanceof Set)) {
+    state.examAskedKeys = new Set();
+  }
+  state.examAskedKeys.add(examKey);
+}
+
+function pickNextExamDeckEntry(matchesJustSkippedFn = null) {
+  syncExamSkippedQuestionPool();
+  const queue = ensureExamQueueForCurrentTopic();
+  if (queue.length === 0) return null;
+  const skippedSet = state.examSkippedQuestionKeys instanceof Set ? state.examSkippedQuestionKeys : new Set();
+  const askedSet = state.examAskedKeys instanceof Set ? state.examAskedKeys : new Set();
+
+  let nextEntry = queue.find(
+    (entry) => entry && !askedSet.has(entry.examKey) && !skippedSet.has(entry.examKey)
+  );
+  if (!nextEntry) {
+    const nonSkipped = queue.filter((entry) => entry && !skippedSet.has(entry.examKey));
+    const pool = nonSkipped.length > 0 ? nonSkipped : queue;
+    const avoidJustSkipped =
+      typeof matchesJustSkippedFn === 'function'
+        ? pool.filter(
+            (entry) =>
+              !matchesJustSkippedFn(
+                entry.examKey,
+                entry.item ? entry.item.es : getSpanishNumber(entry.num)
+              )
+          )
+        : pool;
+    const usable = avoidJustSkipped.length > 0 ? avoidJustSkipped : pool;
+    const prevKey = state.currentExamEntry?.examKey || '';
+    const nonRepeat = usable.length > 1 ? usable.filter((e) => e.examKey !== prevKey) : usable;
+    nextEntry = nonRepeat[Math.floor(Math.random() * nonRepeat.length)] || usable[0] || null;
+  }
+  return nextEntry;
+}
+
+function syncExamSkippedQuestionPool() {
+  if (!(state.examSkippedQuestionKeys instanceof Set)) {
+    state.examSkippedQuestionKeys = new Set();
+  }
+  const activeKey = getActiveExamStageKey();
+  if (!activeKey) {
+    if (
+      state.examSkippedQuestionKeys.size > 0 ||
+      state.examSkippedStageKey ||
+      (Array.isArray(state.examQueue) && state.examQueue.length > 0) ||
+      state.examQueueStageKey
+    ) {
+      clearExamSkippedQuestions();
+    }
+    return;
+  }
+  if (state.examSkippedStageKey !== activeKey) {
+    state.examSkippedQuestionKeys.clear();
+    state.examSkippedStageKey = activeKey;
+  }
+}
+
+function recordExamSkippedQuestion(itemKey = '') {
+  if (!isTopicExamActive()) return;
+  const key = itemKey || getExamSkipKeyForCurrentQuestion();
+  if (!key) return;
+  syncExamSkippedQuestionPool();
+  state.examSkippedQuestionKeys.add(key);
+  markCurrentExamEntryAsked();
+}
+
 function getActiveExamQuantityStageKey() {
   if (state.activeCategory !== 'numbers') return '';
   const prog = getCategoryProgress('numbers');
@@ -1280,8 +1409,369 @@ function markExamQuantityScenarioUsed(meta = {}) {
   }
 }
 
+const RECAP_DRILL_LIMIT = 30;
+const DRILL_REVEAL_STAGE_MS = 5000; // 5s -> half reveal, 10s -> full reveal
+const DRILL_REVEAL_RING_CIRCUMFERENCE = 2 * Math.PI * 15; // r=15 -> ~94.2478
+
+let drillRevealTimer = null;
+let drillRevealCountdownInterval = null;
+let drillRevealToken = 0;
+let drillRevealStage = 0; // 0 = hidden (0-5s), 1 = half (5-10s), 2 = full (10s+)
+let drillRevealPaused = false;
+let drillRevealStageStartMs = 0;
+let drillRevealRemainingMs = DRILL_REVEAL_STAGE_MS;
+let confidenceGrownToastTimer = null;
+
+function clearDrillRevealTimer() {
+  drillRevealToken += 1;
+  drillRevealPaused = false;
+  drillRevealRemainingMs = DRILL_REVEAL_STAGE_MS;
+  drillRevealStageStartMs = 0;
+  if (drillRevealTimer !== null) {
+    clearTimeout(drillRevealTimer);
+    drillRevealTimer = null;
+  }
+  if (drillRevealCountdownInterval !== null) {
+    clearInterval(drillRevealCountdownInterval);
+    drillRevealCountdownInterval = null;
+  }
+  const slotEl = document.getElementById('prompt-subtext-slot');
+  const timerBtn = document.getElementById('drill-reveal-timer');
+  const ringEl = document.getElementById('drill-reveal-ring-fill');
+  if (slotEl) {
+    slotEl.classList.remove('is-half-stage');
+  }
+  if (timerBtn) {
+    timerBtn.classList.add('hidden');
+    timerBtn.classList.remove('is-half-stage', 'is-paused');
+    timerBtn.setAttribute('aria-pressed', 'false');
+  }
+  if (ringEl) {
+    ringEl.style.transition = 'none';
+    ringEl.style.strokeDasharray = `${DRILL_REVEAL_RING_CIRCUMFERENCE.toFixed(2)}`;
+    ringEl.style.strokeDashoffset = `${DRILL_REVEAL_RING_CIRCUMFERENCE.toFixed(2)}`;
+  }
+}
+
+function renderHalfRevealedDrillSpanish(displaySpanish) {
+  if (!promptSubtextEl) return;
+  const tokens = tokenizeDisplaySpanishWithSlots(displaySpanish);
+  const wordTokens = tokens.filter((tok) => tok.type !== 'punct' && tok.type !== 'slot');
+  if (wordTokens.length === 0) {
+    const chars = Array.from(String(displaySpanish || '').trim());
+    const halfLen = Math.max(1, Math.ceil(chars.length / 2));
+    const prefix = chars.slice(0, halfLen).join('');
+    promptSubtextEl.innerHTML = `<span class="drill-reveal-half-word">${escapeHtmlText(prefix)}<span class="drill-reveal-ellipsis" aria-hidden="true">…</span></span>`;
+    return;
+  }
+  if (wordTokens.length === 1) {
+    const w = wordTokens[0];
+    const chars = Array.from(String(w.text || '').trim());
+    const halfLen = Math.max(1, Math.ceil(chars.length / 2));
+    const prefix = chars.slice(0, halfLen).join('');
+    promptSubtextEl.innerHTML = `<span class="drill-reveal-half-word">${escapeHtmlText(prefix)}<span class="drill-reveal-ellipsis" aria-hidden="true">…</span></span>`;
+    return;
+  }
+  const keepWords = Math.ceil(wordTokens.length / 2);
+  let seenWords = 0;
+  let html = '';
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.type === 'punct') {
+      if (seenWords > 0 && seenWords < keepWords) {
+        html += `<span class="slot-punct">${escapeHtmlText(tok.text)}</span>`;
+      }
+      continue;
+    }
+    if (tok.type === 'slot') continue;
+    if (seenWords >= keepWords) break;
+    const prefix = seenWords > 0 ? ' ' : '';
+    html += `${prefix}<button type="button" class="practice-word-btn" data-practice-word="${escapeHtmlText(tok.spoken)}" title="Click to hear &quot;${escapeHtmlText(tok.spoken)}&quot;">${escapeHtmlText(tok.text)}</button>`;
+    seenWords += 1;
+  }
+  html += ' <span class="drill-reveal-ellipsis" aria-hidden="true">…</span>';
+  promptSubtextEl.innerHTML = html;
+}
+
+function animateDrillRevealRing(remainingMs, token, { isHalfStage = false } = {}) {
+  const safeRem = Math.max(50, Math.min(DRILL_REVEAL_STAGE_MS, Number(remainingMs) || DRILL_REVEAL_STAGE_MS));
+  drillRevealPaused = false;
+  drillRevealRemainingMs = safeRem;
+  drillRevealStageStartMs = performance.now();
+
+  const slotEl = document.getElementById('prompt-subtext-slot');
+  const timerBtn = document.getElementById('drill-reveal-timer');
+  const ringEl = document.getElementById('drill-reveal-ring-fill');
+  const secEl = document.getElementById('drill-reveal-seconds');
+  const startRatio = safeRem / DRILL_REVEAL_STAGE_MS;
+  const startOffset = DRILL_REVEAL_RING_CIRCUMFERENCE * startRatio;
+
+  if (slotEl) {
+    slotEl.classList.toggle('is-half-stage', isHalfStage);
+  }
+  if (timerBtn && ringEl) {
+    timerBtn.classList.remove('hidden', 'is-paused');
+    timerBtn.classList.toggle('is-half-stage', isHalfStage);
+    timerBtn.setAttribute('aria-pressed', 'false');
+    timerBtn.title = isHalfStage
+      ? 'Full Spanish translation reveals in 5 seconds (click to pause)'
+      : 'Half of the Spanish translation reveals in 5 seconds (click to pause)';
+    if (secEl) secEl.textContent = String(Math.max(1, Math.ceil(safeRem / 1000)));
+    ringEl.style.transition = 'none';
+    ringEl.style.strokeDasharray = `${DRILL_REVEAL_RING_CIRCUMFERENCE.toFixed(2)}`;
+    ringEl.style.strokeDashoffset = `${startOffset.toFixed(2)}`;
+    void ringEl.getBoundingClientRect();
+    ringEl.style.transition = `stroke-dashoffset ${Math.round(safeRem)}ms linear`;
+    ringEl.style.strokeDashoffset = '0';
+  }
+  if (drillRevealCountdownInterval !== null) {
+    clearInterval(drillRevealCountdownInterval);
+    drillRevealCountdownInterval = null;
+  }
+  drillRevealCountdownInterval = setInterval(() => {
+    if (token !== drillRevealToken || drillRevealPaused) {
+      clearInterval(drillRevealCountdownInterval);
+      drillRevealCountdownInterval = null;
+      return;
+    }
+    const leftMs = Math.max(0, drillRevealRemainingMs - (performance.now() - drillRevealStageStartMs));
+    if (secEl) secEl.textContent = String(Math.max(1, Math.ceil(leftMs / 1000)));
+  }, 200);
+}
+
+function scheduleDrillRevealStageCompletion(remainingMs, token, stageIndex) {
+  if (drillRevealTimer !== null) {
+    clearTimeout(drillRevealTimer);
+    drillRevealTimer = null;
+  }
+  drillRevealTimer = setTimeout(() => {
+    if (token !== drillRevealToken || drillRevealPaused) return;
+    if (!state.recapDrillActive) {
+      clearDrillRevealTimer();
+      return;
+    }
+    if (stageIndex === 0) {
+      revealDrillHalfNow({ animate: true });
+    } else {
+      revealDrillTranslationNow({ animate: true });
+    }
+  }, remainingMs);
+}
+
+function toggleDrillRevealTimerPause() {
+  if (!state.recapDrillActive || drillRevealStage >= 2) return;
+  const timerBtn = document.getElementById('drill-reveal-timer');
+  const ringEl = document.getElementById('drill-reveal-ring-fill');
+  const secEl = document.getElementById('drill-reveal-seconds');
+  if (!timerBtn || timerBtn.classList.contains('hidden')) return;
+
+  if (!drillRevealPaused) {
+    const elapsed = drillRevealStageStartMs > 0 ? performance.now() - drillRevealStageStartMs : 0;
+    drillRevealRemainingMs = Math.max(100, drillRevealRemainingMs - elapsed);
+    drillRevealPaused = true;
+    if (drillRevealTimer !== null) {
+      clearTimeout(drillRevealTimer);
+      drillRevealTimer = null;
+    }
+    if (drillRevealCountdownInterval !== null) {
+      clearInterval(drillRevealCountdownInterval);
+      drillRevealCountdownInterval = null;
+    }
+    const ratio = Math.min(1, Math.max(0, drillRevealRemainingMs / DRILL_REVEAL_STAGE_MS));
+    if (ringEl) {
+      ringEl.style.transition = 'none';
+      ringEl.style.strokeDashoffset = `${(DRILL_REVEAL_RING_CIRCUMFERENCE * ratio).toFixed(2)}`;
+    }
+    if (secEl) secEl.textContent = '⏸';
+    timerBtn.classList.add('is-paused');
+    timerBtn.setAttribute('aria-pressed', 'true');
+    timerBtn.title = 'Timer paused — click to resume';
+    return;
+  }
+
+  // Unpause & resume from remaining time
+  drillRevealToken += 1;
+  const token = drillRevealToken;
+  const isHalfStage = drillRevealStage === 1;
+  animateDrillRevealRing(drillRevealRemainingMs, token, { isHalfStage });
+  scheduleDrillRevealStageCompletion(drillRevealRemainingMs, token, drillRevealStage);
+}
+
+function revealDrillHalfNow({ animate = true } = {}) {
+  clearDrillRevealTimer();
+  drillRevealStage = 1;
+  if (!promptSubtextEl || !state.recapDrillActive) return;
+  const displaySpanish = getDisplaySpanishForCurrentQuestion();
+  if (!displaySpanish) return;
+
+  renderHalfRevealedDrillSpanish(displaySpanish);
+  promptSubtextEl.classList.add('is-practice-spanish');
+  promptSubtextEl.classList.remove('hidden');
+  if (animate) {
+    promptSubtextEl.classList.add('is-drill-reveal-pending');
+    promptSubtextEl.classList.remove('is-drill-revealed');
+    void promptSubtextEl.offsetWidth;
+    promptSubtextEl.classList.remove('is-drill-reveal-pending');
+    promptSubtextEl.classList.add('is-drill-revealed');
+  } else {
+    promptSubtextEl.classList.remove('is-drill-reveal-pending');
+    promptSubtextEl.classList.add('is-drill-revealed');
+  }
+
+  const token = drillRevealToken;
+  animateDrillRevealRing(DRILL_REVEAL_STAGE_MS, token, { isHalfStage: true });
+  scheduleDrillRevealStageCompletion(DRILL_REVEAL_STAGE_MS, token, 1);
+}
+
+function revealDrillTranslationNow({ animate = true } = {}) {
+  clearDrillRevealTimer();
+  drillRevealStage = 2;
+  if (!promptSubtextEl) return;
+  if (!state.recapDrillActive) return;
+  const displaySpanish = getDisplaySpanishForCurrentQuestion();
+  if (!displaySpanish) return;
+  renderPracticeSpanishWords(displaySpanish);
+  promptSubtextEl.classList.add('is-practice-spanish');
+  promptSubtextEl.classList.remove('hidden');
+  if (animate) {
+    promptSubtextEl.classList.add('is-drill-reveal-pending');
+    promptSubtextEl.classList.remove('is-drill-revealed');
+    void promptSubtextEl.offsetWidth;
+    promptSubtextEl.classList.remove('is-drill-reveal-pending');
+    promptSubtextEl.classList.add('is-drill-revealed');
+  } else {
+    promptSubtextEl.classList.remove('is-drill-reveal-pending');
+    promptSubtextEl.classList.add('is-drill-revealed');
+  }
+}
+
+function startDrillRevealTimer() {
+  clearDrillRevealTimer();
+  drillRevealStage = 0;
+  if (!promptSubtextEl || !state.recapDrillActive) return;
+  const displaySpanish = getDisplaySpanishForCurrentQuestion();
+  if (!displaySpanish) return;
+
+  renderPracticeSpanishWords(displaySpanish);
+  promptSubtextEl.classList.add('is-practice-spanish', 'is-drill-reveal-pending');
+  promptSubtextEl.classList.remove('hidden', 'is-drill-revealed');
+
+  const token = drillRevealToken;
+  animateDrillRevealRing(DRILL_REVEAL_STAGE_MS, token, { isHalfStage: false });
+  scheduleDrillRevealStageCompletion(DRILL_REVEAL_STAGE_MS, token, 0);
+}
+
+function showConfidenceGrownToast(wordText = '') {
+  const toastEl = document.getElementById('confidence-grown-toast');
+  const descEl = document.getElementById('confidence-grown-toast-desc');
+  if (!toastEl) return;
+  if (confidenceGrownToastTimer !== null) {
+    clearTimeout(confidenceGrownToastTimer);
+    confidenceGrownToastTimer = null;
+  }
+  if (descEl) {
+    descEl.textContent = wordText
+      ? `“${wordText}” removed from Drill until missed again in Play.`
+      : 'Word removed from Drill until missed again in Play.';
+  }
+  toastEl.classList.remove('hidden', 'is-exiting');
+  void toastEl.offsetWidth;
+  confidenceGrownToastTimer = setTimeout(() => {
+    toastEl.classList.add('is-exiting');
+    confidenceGrownToastTimer = setTimeout(() => {
+      toastEl.classList.add('hidden');
+      toastEl.classList.remove('is-exiting');
+      confidenceGrownToastTimer = null;
+    }, 260);
+  }, 4200);
+}
+
+function removeGraduatedWordFromRecapDrillQueue(trashKey) {
+  if (!state.recapDrillActive || !trashKey) return;
+  const prevQueue = Array.isArray(state.recapDrillQueue) ? state.recapDrillQueue : [];
+  const filtered = prevQueue.filter((it) => it && it.trashKey !== trashKey);
+  state.recapDrillQueue = filtered;
+  if (filtered.length === 0) {
+    const refreshed = initRecapDrillQueue();
+    if (refreshed.length === 0) {
+      state.recapDrillActive = false;
+      clearDrillRevealTimer();
+      syncWeakDrillBannerUI();
+      syncProgressionUI();
+      return;
+    }
+  } else {
+    const cur = Math.max(0, Number(state.recapDrillCursor) || 0);
+    state.recapDrillCursor = cur % filtered.length;
+    state.recapDrillCompletedCount = Math.min(
+      filtered.length,
+      Math.max(0, Number(state.recapDrillCompletedCount) || 0)
+    );
+  }
+  syncWeakDrillBannerUI();
+  syncProgressionUI();
+}
+
+function initRecapDrillQueue(
+  unitFilter = state.recapDrillUnitFilter || 'all',
+  issueFilter = state.recapDrillIssueFilter || 'all'
+) {
+  const list = getRecapItems({ unitFilter, issueFilter }).slice(0, RECAP_DRILL_LIMIT);
+  state.recapDrillQueue = list;
+  state.recapDrillCursor = 0;
+  state.recapDrillCompletedCount = 0;
+  return list;
+}
+
+function advanceRecapDrillProgress() {
+  if (!state.recapDrillActive) return;
+  const queueLen = Array.isArray(state.recapDrillQueue) ? state.recapDrillQueue.length : 0;
+  if (queueLen === 0) return;
+  state.recapDrillCompletedCount = (Number(state.recapDrillCompletedCount) || 0) + 1;
+  state.recapDrillCursor = (Number(state.recapDrillCursor) || 0) + 1;
+  if (state.recapDrillCompletedCount >= queueLen) {
+    // Finished 30/30 (or full drill list): play a celebratory chime and repeat the drill cleanly
+    playFullAnswerBonusSound();
+    state.recapDrillRound = (Number(state.recapDrillRound) || 1) + 1;
+    initRecapDrillQueue();
+  }
+  syncWeakDrillBannerUI();
+  syncProgressionUI();
+}
+
 function recordGradedOutcome(isCorrect, meta = {}) {
   if (isTrackingDisabled()) return;
+  if (state.recapDrillActive) {
+    revealDrillTranslationNow({ animate: true });
+    recordStructureFillOutcome(isCorrect, meta);
+    recordOutcome(isCorrect, meta);
+    let graduated = false;
+    if (isCorrect) {
+      const activeTarget = state.activeCategory === 'numbers' ? state.currentNum : resolveActivePhraseItem();
+      const trashKey = getTrashKeyForWord(state.activeCategory, activeTarget);
+      if (trashKey) {
+        const confRes = recordDrillCorrectConfidence(trashKey);
+        if (confRes.graduated) {
+          graduated = true;
+          const displayWord =
+            state.activeCategory === 'numbers'
+              ? (getSpanishNumber(state.currentNum) || String(state.currentNum))
+              : (activeTarget?.es || getDisplaySpanishForCurrentQuestion() || '');
+          playConfidenceGrownSound();
+          showConfidenceGrownToast(displayWord);
+          removeGraduatedWordFromRecapDrillQueue(trashKey);
+        }
+      }
+    }
+    if (!graduated) {
+      advanceRecapDrillProgress();
+    }
+    return;
+  }
+  if (meta.skipped) {
+    recordExamSkippedQuestion();
+  }
+  markCurrentExamEntryAsked();
   if (isCorrect) {
     markExamQuantityScenarioUsed(meta);
     if (state.activeCategory !== 'numbers') {
@@ -1305,6 +1795,7 @@ function syncSlotOptionsDropdownUI({ preserveCurrentChoice = false } = {}) {
 
   if (
     state.activeCategory === 'numbers' &&
+    !isTopicExamActive() &&
     state.currentContext?.isQuantity &&
     Array.isArray(state.currentContext.quantityScenarios) &&
     state.currentContext.quantityScenarios.length > 0
@@ -1347,39 +1838,17 @@ function syncSlotOptionsDropdownUI({ preserveCurrentChoice = false } = {}) {
   const item = state.activeCategory !== 'numbers' ? resolveActivePhraseItem() : null;
   const slotCfg = item ? getSlotConfigForItem(item) : null;
   const hasDropdown = Boolean(slotCfg && slotCfg.slotType === 'spanish_options' && slotCfg.options.length > 0);
-  if (!hasDropdown) {
-    syncSlotExampleCueUI(null, null, '');
-    barEl.classList.add('hidden');
-    selectEl.innerHTML = '';
-    return;
+  if (hasDropdown) {
+    // Keep extension options active in the background without displaying the example/dropdown UI in Play mode
+    if (preserveCurrentChoice) {
+      getSelectedSlotChoiceForItem(item) || ensurePreselectedSlotOptionForItem(item, { resetIfExhausted: false });
+    } else {
+      ensurePreselectedSlotOptionForItem(item, { resetIfExhausted: true });
+    }
   }
-
-  const chosen = preserveCurrentChoice
-    ? (getSelectedSlotChoiceForItem(item) || ensurePreselectedSlotOptionForItem(item, { resetIfExhausted: false }))
-    : ensurePreselectedSlotOptionForItem(item, { resetIfExhausted: true });
-  const usedSet = getUsedSlotOptionsSetForItem(item.id);
-  const hardExam = isTopicExamActive();
-  const remainingCount = slotCfg.options.filter((opt) => !usedSet.has(opt.es)).length;
-  if (labelEl) {
-    labelEl.textContent = hardExam
-      ? `Exam options (${remainingCount}/${slotCfg.options.length} left · English only, any Spanish answer accepted):`
-      : `${slotCfg.dropdownLabel || '15 common Spanish answers'} (${remainingCount}/${slotCfg.options.length} left · any answer accepted):`;
-  }
-
-  const optsHTML = slotCfg.options
-    .map((opt) => {
-      const isUsed = usedSet.has(opt.es);
-      const baseLabel = hardExam ? `${opt.en}` : `${opt.es} — ${opt.en}`;
-      const optionLabel = isUsed ? `${baseLabel} · Used` : baseLabel;
-      const disabledAttr = isUsed ? ' disabled class="is-used-option"' : '';
-      const selectedAttr = chosen === opt.es ? ' selected' : '';
-      return `<option value="${escapeHtmlText(opt.es)}"${disabledAttr}${selectedAttr}>${escapeHtmlText(optionLabel)}</option>`;
-    })
-    .join('');
-  selectEl.innerHTML = optsHTML;
-  selectEl.value = chosen;
-  barEl.classList.remove('hidden');
-  syncSlotExampleCueUI(item, slotCfg, chosen);
+  syncSlotExampleCueUI();
+  barEl.classList.add('hidden');
+  selectEl.innerHTML = '';
 }
 
 function syncPracticeModeCardUI({ autoSpeak = false, preserveSlotChoice = false } = {}) {
@@ -1399,13 +1868,33 @@ function syncPracticeModeCardUI({ autoSpeak = false, preserveSlotChoice = false 
   syncStructurePatternCueUI();
   if (promptSubtextEl) {
     if (on) {
+      clearDrillRevealTimer();
       const displaySpanish = getDisplaySpanishForCurrentQuestion();
       renderPracticeSpanishWords(displaySpanish);
       promptSubtextEl.classList.add('is-practice-spanish');
+      promptSubtextEl.classList.remove('is-drill-reveal-pending', 'is-drill-revealed');
       promptSubtextEl.classList.toggle('hidden', !displaySpanish);
+    } else if (state.recapDrillActive) {
+      const displaySpanish = getDisplaySpanishForCurrentQuestion();
+      if (!displaySpanish) {
+        clearDrillRevealTimer();
+        promptSubtextEl.innerHTML = '';
+        promptSubtextEl.classList.remove('is-practice-spanish', 'is-drill-reveal-pending', 'is-drill-revealed');
+        promptSubtextEl.classList.add('hidden');
+      } else if (drillRevealStage >= 2 || state.answered) {
+        clearDrillRevealTimer();
+        renderPracticeSpanishWords(displaySpanish);
+        promptSubtextEl.classList.add('is-practice-spanish', 'is-drill-revealed');
+        promptSubtextEl.classList.remove('hidden', 'is-drill-reveal-pending');
+      } else if (drillRevealStage === 1) {
+        // Keep half-reveal countdown running
+      } else {
+        startDrillRevealTimer();
+      }
     } else {
+      clearDrillRevealTimer();
       promptSubtextEl.innerHTML = '';
-      promptSubtextEl.classList.remove('is-practice-spanish');
+      promptSubtextEl.classList.remove('is-practice-spanish', 'is-drill-reveal-pending', 'is-drill-revealed');
       promptSubtextEl.classList.add('hidden');
     }
   }
@@ -1417,32 +1906,18 @@ function syncPracticeModeCardUI({ autoSpeak = false, preserveSlotChoice = false 
     if (!locked) {
       typeAnswerFeedbackEl.textContent =
         'Practice complete! Click Next Word → to start the Graded Test.';
-    } else if (slotCfg?.slotType === 'personal') {
-      typeAnswerFeedbackEl.textContent = `Practice (${prog.doneCount}/${prog.totalCount}) · Say the Spanish words + ${slotCfg.placeholder}, or click Next Word →`;
-    } else if (slotCfg?.slotType === 'spanish_options') {
-      typeAnswerFeedbackEl.textContent = `Practice (${prog.doneCount}/${prog.totalCount}) · Pre-selected example ready — say it or any valid answer / combination, then click Next Word →`;
     } else {
       typeAnswerFeedbackEl.textContent = `Practice (${prog.doneCount}/${prog.totalCount}) · Listen, click any word, or speak — then click Next Word →`;
     }
     typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-warning');
     typeAnswerFeedbackEl.classList.add('is-transcript');
-  } else if (!on && !state.answered && typeAnswerFeedbackEl) {
-    const item = state.activeCategory !== 'numbers' ? resolveActivePhraseItem() : null;
-    const slotCfg = item ? getSlotConfigForItem(item) : null;
-    if (slotCfg?.slotType === 'personal') {
-      typeAnswerFeedbackEl.textContent = `Only the base is required — add ${slotCfg.placeholder} at the end for a full-answer bonus.`;
-      typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-warning');
-      typeAnswerFeedbackEl.classList.add('is-transcript');
-    } else if (slotCfg?.slotType === 'spanish_options') {
-      typeAnswerFeedbackEl.textContent = `Only the base is required — add any valid Spanish extension for ${slotCfg.placeholder} for a bonus.`;
-      typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-warning');
-      typeAnswerFeedbackEl.classList.add('is-transcript');
-    }
   }
   if (on && autoSpeak && state.activeView === 'play' && Number(state.volume) > 0) {
     const spanish = getSpokenTextForCurrentQuestion();
     if (spanish) scheduleNewWordAutoSpeak(spanish);
   }
+  syncProgressionUI();
+  syncHandsFreeUI();
 }
 
 function updateSrsDueBadge() {
@@ -1455,6 +1930,7 @@ function getRevisionDrillItems() {
     if (!CATEGORIES[catId]) return;
     if (catId === 'numbers') {
       for (let n = 0; n <= 100; n += 1) {
+        if (isWordTrashed(`num:${n}`)) continue;
         const entry = state.counts?.[n];
         const c = Math.max(0, Number(entry?.correct) || 0);
         const inc = Math.max(0, Number(entry?.incorrect) || 0);
@@ -1467,6 +1943,7 @@ function getRevisionDrillItems() {
       }
     } else {
       getItemsForCategory(catId).forEach((item) => {
+        if (isWordTrashed(item.id)) return;
         const entry = state.phraseCounts?.[item.id];
         const c = Math.max(0, Number(entry?.correct) || 0);
         const inc = Math.max(0, Number(entry?.incorrect) || 0);
@@ -1485,6 +1962,16 @@ function getRevisionDrillItems() {
 
 function syncWeakDrillBannerUI() {
   if (!weakDrillBannerEl) return;
+  if (state.recapDrillActive) {
+    const queue = Array.isArray(state.recapDrillQueue) && state.recapDrillQueue.length > 0
+      ? state.recapDrillQueue
+      : initRecapDrillQueue();
+    if (queue.length === 0) {
+      state.recapDrillActive = false;
+    }
+    weakDrillBannerEl.classList.add('hidden');
+    return;
+  }
   if (state.revisionDrillActive) {
     const revList = getRevisionDrillItems();
     if (revList.length === 0) {
@@ -1537,7 +2024,9 @@ function syncStageUnlockCalibrationUI() {
     const snap = getProgressionSnapshot(state.activeCategory);
     const activeSkill = snap?.activeSkill || snap?.skills?.speak;
     if (snap?.isExamStage) {
-      previewEl.textContent = 'Final Exams stay fixed at 30 Qs · 90% to pass.';
+      const examCount = snap.examQuestionCount || getTopicExamDeck(state.activeCategory, { trashedWords: state.trashedWords }).length;
+      const examNeeded = Math.ceil(examCount * 0.85);
+      previewEl.textContent = `Final Exam covers all ${examCount} base items across every stage · 85% (${examNeeded}/${examCount}) to pass.`;
     } else if (activeSkill) {
       const itemsN = activeSkill.stageItemCount || 12;
       const winSize = activeSkill.rollingWindowSize || Math.round(itemsN * cfg.windowMultiplier);
@@ -1696,6 +2185,8 @@ function hideIncorrectScreen() {
 
 function showIncorrectScreen(details = {}) {
   clearFeedbackTimer();
+  clearNewWordAutoSpeakTimer();
+  clearDrillRevealTimer();
   const stageBodyEl = document.getElementById('stage-body');
   const panelEl = document.getElementById('incorrect-screen-panel');
   if (!panelEl) return;
@@ -1706,15 +2197,21 @@ function showIncorrectScreen(details = {}) {
   const phonemesEl = document.getElementById('incorrect-screen-phonemes');
   const playMineBtn = document.getElementById('incorrect-screen-play-mine-btn');
   const retryBtn = document.getElementById('incorrect-screen-retry-btn');
+  const nextBtn = document.getElementById('incorrect-screen-next-btn');
+  const overrideBox = document.getElementById('incorrect-screen-override-box');
+  const overrideVoiceHint = document.getElementById('incorrect-screen-override-voice-hint');
 
-  const hardExam = isTopicExamActive();
-  const canRetry = Boolean(!hardExam && details.canRetry && !voiceCaptureState.retryRoundUsed);
+  const hardExam = !state.recapDrillActive && isTopicExamActive();
+  const maxAttempts = hardExam ? EXAM_MAX_SPEAK_ATTEMPTS : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
+  const canRetry = Boolean(details.canRetry);
+  const canOverrideAI = Boolean(details.canOverrideAI !== undefined ? details.canOverrideAI : true);
+  if (overrideVoiceHint) {
+    overrideVoiceHint.classList.toggle('hidden', !(canOverrideAI && isHandsFreeRunning()));
+  }
   if (badgeEl) {
     badgeEl.textContent = hardExam
-      ? 'Exam · Incorrect (1 of 1 Try)'
-      : canRetry
-        ? `Incorrect · ${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT} of ${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT} Attempts`
-        : 'Incorrect · Final Attempt Used';
+      ? `Exam · Incorrect (${maxAttempts} of ${maxAttempts} Attempts)`
+      : `Incorrect · ${maxAttempts} of ${maxAttempts} Attempts`;
   }
   if (promptEl) {
     promptEl.textContent = promptValueEl?.textContent || '';
@@ -1758,6 +2255,12 @@ function showIncorrectScreen(details = {}) {
   if (retryBtn) {
     retryBtn.classList.toggle('hidden', !canRetry);
   }
+  if (overrideBox) {
+    overrideBox.classList.toggle('hidden', !canOverrideAI);
+  }
+  if (nextBtn) {
+    nextBtn.classList.toggle('hidden', canOverrideAI);
+  }
 
   if (stageBodyEl) stageBodyEl.classList.add('hidden');
   panelEl.classList.remove('hidden');
@@ -1793,6 +2296,7 @@ function continueFromIncorrectScreen() {
   if (voiceCaptureState.pendingIncorrectCommit) {
     const failedMeta = voiceCaptureState.lastFailedMeta || {};
     voiceCaptureState.pendingIncorrectCommit = false;
+    voiceCaptureState.lastFailedMeta = null;
     recordGradedOutcome(false, {
       ...failedMeta,
       pronunciationAlreadyRecorded: Boolean(failedMeta.pronunciationAlreadyRecorded)
@@ -1801,9 +2305,37 @@ function continueFromIncorrectScreen() {
   advanceQuestion();
 }
 
+function overrideIncorrectAsCorrect() {
+  if (!voiceCaptureState.pendingIncorrectCommit) return;
+  const prevMeta = voiceCaptureState.lastFailedMeta || {};
+  voiceCaptureState.pendingIncorrectCommit = false;
+  voiceCaptureState.lastFailedMeta = null;
+  playCorrectSound();
+  recordGradedOutcome(true, {
+    overriddenByUser: true,
+    pronunciationAlreadyRecorded: Boolean(prevMeta.pronunciationAlreadyRecorded),
+    extensionIncluded: Boolean(prevMeta.extensionIncluded),
+    ...(prevMeta.extensionRating ? { extensionRating: prevMeta.extensionRating } : {})
+  });
+  logSpeechEvent(
+    'COMMIT',
+    `User overrode AI verdict — marked "${getSpokenTextForCurrentQuestion()}" as CORRECT.`,
+    {
+      engine: 'user-override',
+      isCorrect: true,
+      overriddenByUser: true,
+      isExam: isTopicExamActive()
+    },
+    'ok'
+  );
+  advanceQuestion();
+}
+
 function loadQuestion() {
   clearFeedbackTimer();
   clearNewWordAutoSpeakTimer();
+  clearDrillRevealTimer();
+  drillRevealStage = 0;
   stopAllSpanishSpeech();
   hideIncorrectScreen();
   hideHandsFreeInlineIntro();
@@ -1822,7 +2354,25 @@ function loadQuestion() {
   };
 
   let revisionTarget = null;
-  if (state.revisionDrillActive) {
+  if (state.recapDrillActive) {
+    const recapQueue = Array.isArray(state.recapDrillQueue) && state.recapDrillQueue.length > 0
+      ? state.recapDrillQueue
+      : initRecapDrillQueue();
+    if (recapQueue.length === 0) {
+      state.recapDrillActive = false;
+      syncWeakDrillBannerUI();
+    } else {
+      const idx = (Number(state.recapDrillCursor) || 0) % recapQueue.length;
+      let chosen = recapQueue[idx] || recapQueue[0];
+      if (recapQueue.length > 1 && chosen && matchesJustSkipped(chosen.key, chosen.item ? chosen.item.es : getSpanishNumber(chosen.num))) {
+        chosen = recapQueue[(idx + 1) % recapQueue.length] || chosen;
+      }
+      revisionTarget = chosen;
+      if (revisionTarget && revisionTarget.catId) {
+        state.activeCategory = revisionTarget.catId;
+      }
+    }
+  } else if (state.revisionDrillActive) {
     const revList = getRevisionDrillItems();
     if (revList.length === 0) {
       state.revisionDrillActive = false;
@@ -1844,7 +2394,7 @@ function loadQuestion() {
     }
   }
 
-  if (!isCategoryUnlocked(state.activeCategory)) return;
+  if (!state.recapDrillActive && !isCategoryUnlocked(state.activeCategory)) return;
 
   const snap = getProgressionSnapshot(state.activeCategory);
   if (state.activeCategory === 'numbers' && snap.stage.contextMode) {
@@ -1886,15 +2436,34 @@ function loadQuestion() {
   if (state.activeCategory !== 'numbers') {
     const rawPool = getPoolForPhraseCategory(state.activeCategory, state.range);
     if (rawPool.length === 0) return;
-    const nonCooldownPool = rawPool.filter((it) => !isItemOnSkipCooldown(`${state.activeCategory}:${it.id}`));
-    const cdPool = nonCooldownPool.length > 0 ? nonCooldownPool : rawPool;
+    syncExamSkippedQuestionPool();
+    const examFilteredPool =
+      isTopicExamActive() && state.examSkippedQuestionKeys instanceof Set && state.examSkippedQuestionKeys.size > 0
+        ? rawPool.filter((it) => !state.examSkippedQuestionKeys.has(`${state.activeCategory}:${it.id}`))
+        : rawPool;
+    const basePool = examFilteredPool.length > 0 ? examFilteredPool : rawPool;
+    const nonCooldownPool = basePool.filter((it) => !isItemOnSkipCooldown(`${state.activeCategory}:${it.id}`));
+    const cdPool = nonCooldownPool.length > 0 ? nonCooldownPool : basePool;
     const nonJustSkippedPool = cdPool.filter((it) => !matchesJustSkipped(`${state.activeCategory}:${it.id}`, it.es));
     const pool = nonJustSkippedPool.length > 0 ? nonJustSkippedPool : cdPool;
 
+    const activeExamMode = Boolean(
+      !revisionTarget &&
+      !state.practiceMode &&
+      !state.weakDrillActive &&
+      !state.polishDrillActive &&
+      isTopicExamActive()
+    );
     let nextItem = null;
     if (revisionTarget && revisionTarget.item) {
+      state.currentExamEntry = null;
       nextItem = revisionTarget.item;
+    } else if (activeExamMode) {
+      const examEntry = pickNextExamDeckEntry(matchesJustSkipped);
+      state.currentExamEntry = examEntry || null;
+      nextItem = examEntry?.item || pool[0];
     } else if (state.practiceMode && !state.weakDrillActive && !state.polishDrillActive) {
+      state.currentExamEntry = null;
       const prog = getPracticeStageProgress(state.activeCategory);
       const seq = prog.sequence.length > 0 ? prog.sequence : pool;
       if (state.practiceQueueStageKey !== prog.stageKey) {
@@ -1906,6 +2475,7 @@ function loadQuestion() {
       }
       nextItem = seq[state.practiceQueueIndex % seq.length] || pool[0];
     } else {
+      state.currentExamEntry = null;
       const excludeId =
         pool.length > 1 && state.currentItem ? state.currentItem.id : null;
       nextItem =
@@ -1916,7 +2486,7 @@ function loadQuestion() {
     state.currentContext = null;
     state.dictationSequence = [];
     state.currentVoiceGender = Math.random() < 0.5 ? 'male' : 'female';
-    if (nextItem.structure) {
+    if (nextItem.structure && !activeExamMode) {
       const prevFillKey = state.lastFillKeyByItem?.[nextItem.id] || '';
       const resolvedInst = resolveDynamicQuestionInstance(nextItem, {
         fillStatsByItem: state.structureFillStats,
@@ -1978,14 +2548,34 @@ function loadQuestion() {
   state.currentItem = null;
   state.currentInstance = null;
   const rawNumPool = getPoolForRange(state.range);
-  const nonCooldownNumPool = rawNumPool.filter((n) => !isItemOnSkipCooldown(`numbers:${n}`));
-  const cdNumPool = nonCooldownNumPool.length > 0 ? nonCooldownNumPool : rawNumPool;
+  syncExamSkippedQuestionPool();
+  const examFilteredNumPool =
+    isTopicExamActive() && state.examSkippedQuestionKeys instanceof Set && state.examSkippedQuestionKeys.size > 0
+      ? rawNumPool.filter((n) => !state.examSkippedQuestionKeys.has(`numbers:${n}`))
+      : rawNumPool;
+  const baseNumPool = examFilteredNumPool.length > 0 ? examFilteredNumPool : rawNumPool;
+  const nonCooldownNumPool = baseNumPool.filter((n) => !isItemOnSkipCooldown(`numbers:${n}`));
+  const cdNumPool = nonCooldownNumPool.length > 0 ? nonCooldownNumPool : baseNumPool;
   const nonJustSkippedNumPool = cdNumPool.filter((n) => !matchesJustSkipped(`numbers:${n}`, getSpanishNumber(n)));
   const pool = nonJustSkippedNumPool.length > 0 ? nonJustSkippedNumPool : cdNumPool;
+  const activeExamMode = Boolean(
+    !revisionTarget &&
+    !state.practiceMode &&
+    !state.weakDrillActive &&
+    !state.polishDrillActive &&
+    isTopicExamActive()
+  );
   let nextNum = 0;
+  let activeExamEntry = null;
   if (revisionTarget && typeof revisionTarget.num === 'number') {
+    state.currentExamEntry = null;
     nextNum = revisionTarget.num;
+  } else if (activeExamMode) {
+    activeExamEntry = pickNextExamDeckEntry(matchesJustSkipped);
+    state.currentExamEntry = activeExamEntry || null;
+    nextNum = activeExamEntry ? activeExamEntry.num : (pool[0] ?? 0);
   } else if (state.practiceMode && !state.weakDrillActive && !state.polishDrillActive) {
+    state.currentExamEntry = null;
     const prog = getPracticeStageProgress('numbers');
     const seq = prog.sequence.length > 0 ? prog.sequence : pool;
     if (state.practiceQueueStageKey !== prog.stageKey) {
@@ -1997,20 +2587,30 @@ function loadQuestion() {
     }
     nextNum = seq[state.practiceQueueIndex % seq.length] ?? pool[0] ?? 0;
   } else {
+    state.currentExamEntry = null;
     const excludeNum = pool.length > 1 ? state.currentNum : null;
     nextNum =
       pickWeightedFromPool(pool, (n) => n, excludeNum) ?? pool[0] ?? 0;
   }
   state.currentNum = nextNum;
   state.currentVoiceGender = Math.random() < 0.5 ? 'male' : 'female';
-  if (!state.practiceMode) {
-    syncExamQuantityScenarioPool();
+  if (activeExamEntry) {
+    state.currentContext = buildQuestionContext(nextNum, activeExamEntry.contextMode, {
+      quantityScenarioId: activeExamEntry.quantityScenarioId || '',
+      timeHour: activeExamEntry.timeHour ?? null,
+      timeMinute: activeExamEntry.timeMinute ?? null,
+      forceAge: Boolean(activeExamEntry.forceAge)
+    });
+  } else {
+    if (!state.practiceMode) {
+      syncExamQuantityScenarioPool();
+    }
+    const excludedScenarioIds =
+      !state.practiceMode && state.usedExamQuantityScenarios instanceof Set
+        ? Array.from(state.usedExamQuantityScenarios)
+        : [];
+    state.currentContext = buildQuestionContext(nextNum, state.contextMode, { excludedScenarioIds });
   }
-  const excludedScenarioIds =
-    !state.practiceMode && state.usedExamQuantityScenarios instanceof Set
-      ? Array.from(state.usedExamQuantityScenarios)
-      : [];
-  state.currentContext = buildQuestionContext(nextNum, state.contextMode, { excludedScenarioIds });
   recordWordFirstShown('numbers', nextNum);
 
   if (isDictation) {
@@ -2505,7 +3105,14 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
     }
     if (voiceRedoBtn) voiceRedoBtn.disabled = true;
     syncNextQuestionButtonUI();
-    recordOutcome(false, { skipped: true });
+    if (state.recapDrillActive) {
+      revealDrillTranslationNow({ animate: true });
+      recordOutcome(false, { skipped: true });
+      advanceRecapDrillProgress();
+    } else {
+      recordExamSkippedQuestion();
+      recordOutcome(false, { skipped: true });
+    }
     logSpeechEvent(
       'COMMIT',
       `Browser STT voice command SKIP detected — pronouncing "${spokenEs}" and advancing.`,
@@ -2518,6 +3125,42 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
     typeAnswerFeedbackEl.classList.add('is-warning');
     speakSpanish(spokenEs);
     startFeedbackProgressBar(false);
+    return;
+  }
+
+  if (
+    isTopicExamActive() &&
+    !state.practiceMode &&
+    state.questionType === 'speak' &&
+    candidateList.some((cand) => isVoiceExamCorrectCommand(cand, spokenEs))
+  ) {
+    state.answered = true;
+    answerInputEl.disabled = true;
+    if (micBtn) {
+      micBtn.disabled = true;
+      micBtn.classList.remove('is-submit', 'is-recording');
+    }
+    if (voiceRedoBtn) voiceRedoBtn.disabled = true;
+    syncNextQuestionButtonUI();
+    recordGradedOutcome(true, {
+      overriddenByUser: true,
+      examVoiceCorrect: true,
+      heard: raw.trim(),
+      scoredTargetEs: spokenEs
+    });
+    playCorrectSound();
+    logSpeechEvent(
+      'COMMIT',
+      `Exam Browser STT voice command "correct" detected — marking "${spokenEs}" as CORRECT.`,
+      { engine: 'browser', isCorrect: true, examVoiceCorrect: true, rawInput: raw, expectedEs: spokenEs },
+      'ok'
+    );
+    inputShellEl.classList.remove('has-spoken-audio', 'is-recording', 'incorrect');
+    inputShellEl.classList.add('correct');
+    typeAnswerFeedbackEl.textContent = `Correct — "${spokenEs || displayAns}"`;
+    typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-incorrect', 'is-warning', 'is-transcript');
+    typeAnswerFeedbackEl.classList.add('is-correct');
+    startFeedbackProgressBar(true);
     return;
   }
 
@@ -2603,6 +3246,9 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
 
   if (!isCorrect && state.questionType === 'speak') {
     voiceCaptureState.attemptCount += 1;
+    if (state.recapDrillActive) {
+      revealDrillTranslationNow({ animate: true });
+    }
     updateMemoryTipUI();
     syncSlotOptionsDropdownUI();
     voiceCaptureState.lastFailedMeta = {
@@ -2613,8 +3259,8 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
     voiceCaptureState.questionAlternatives = [];
     answerInputEl.value = '';
 
-    const hardExam = isTopicExamActive();
-    const maxAttempts = hardExam ? 1 : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
+    const hardExam = !state.recapDrillActive && isTopicExamActive();
+    const maxAttempts = hardExam ? EXAM_MAX_SPEAK_ATTEMPTS : MAX_SPEAK_ATTEMPTS_BEFORE_NEXT;
     const attemptNum = voiceCaptureState.attemptCount;
     const reachedMaxAttempts = attemptNum >= maxAttempts;
 
@@ -2629,19 +3275,12 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
       }
       if (voiceRedoBtn) voiceRedoBtn.disabled = true;
       syncNextQuestionButtonUI();
-      const canRetry = !hardExam && !voiceCaptureState.retryRoundUsed;
-      if (canRetry) {
-        voiceCaptureState.pendingIncorrectCommit = true;
-      } else {
-        voiceCaptureState.pendingIncorrectCommit = false;
-        recordGradedOutcome(false, {
-          extensionIncluded: Boolean(browserExtensionIncluded),
-          ...(browserExtensionRating ? { extensionRating: browserExtensionRating } : {})
-        });
-      }
+      const canRetry = false;
+      const canOverrideAI = true;
+      voiceCaptureState.pendingIncorrectCommit = true;
       logSpeechEvent(
         'COMMIT',
-        `Browser STT attempt ${attemptNum}/${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT}: FAIL (showing Incorrect Screen, canRetry=${canRetry}) · raw="${raw.trim()}"`,
+        `Browser STT attempt ${attemptNum}/${maxAttempts}: FAIL (showing Incorrect Screen with Yes/No confirmation) · raw="${raw.trim()}"`,
         {
           engine: 'browser',
           isCorrect: false,
@@ -2651,6 +3290,7 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
           spokenEs,
           attemptCount: attemptNum,
           canRetry,
+          canOverrideAI,
           showIncorrectScreen: true
         },
         'warn'
@@ -2660,12 +3300,14 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
         heard: raw.trim(),
         wrongWord: false,
         canRetry,
+        canOverrideAI,
         hasRecordedAudio: Boolean(voiceCaptureState.lastSubmittedAudioUrl)
       });
       if (isHandsFreeRunning()) {
         handleHandsFreeIncorrectScreen({
           expectedEs: spokenEs || displayAns,
           canRetry,
+          canOverrideAI,
           retryRoundUsed: voiceCaptureState.retryRoundUsed,
           wrongWord: false,
           score: 0
@@ -2689,7 +3331,7 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
 
     logSpeechEvent(
       'ATTEMPT',
-      `Browser STT attempt ${attemptNum}/${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT}: FAIL · raw="${raw.trim()}"`,
+      `Browser STT attempt ${attemptNum}/${maxAttempts}: FAIL · raw="${raw.trim()}"`,
       {
         engine: 'browser',
         isCorrect: false,
@@ -2698,7 +3340,7 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
         expectedDisplay: displayAns,
         spokenEs,
         attemptCount: attemptNum,
-        remainingAttempts: MAX_SPEAK_ATTEMPTS_BEFORE_NEXT - attemptNum
+        remainingAttempts: maxAttempts - attemptNum
       },
       'warn'
     );
@@ -2707,23 +3349,33 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
     inputShellEl.classList.add('incorrect');
     const postActionsEl = document.getElementById('post-speak-actions');
     const playMineBtnEl = document.getElementById('play-my-audio-btn');
-    if (playMineBtnEl) {
-      playMineBtnEl.classList.toggle('hidden', !voiceCaptureState.lastSubmittedAudioUrl);
+    if (hardExam) {
+      if (postActionsEl) postActionsEl.classList.add('hidden');
+    } else {
+      if (playMineBtnEl) {
+        playMineBtnEl.classList.toggle('hidden', !voiceCaptureState.lastSubmittedAudioUrl);
+      }
+      if (postActionsEl) {
+        postActionsEl.classList.remove('hidden');
+      }
     }
-    if (postActionsEl) {
-      postActionsEl.classList.remove('hidden');
-    }
-    const attemptTag = `Attempt ${attemptNum}/${MAX_SPEAK_ATTEMPTS_BEFORE_NEXT}`;
-    typeAnswerFeedbackEl.textContent = `${attemptTag} · Incorrect · Listen & try again!`;
+    const attemptTag = hardExam
+      ? `Exam ${attemptNum}/${maxAttempts}`
+      : `Attempt ${attemptNum}/${maxAttempts}`;
+    const examRem = Math.max(0, maxAttempts - attemptNum);
+    typeAnswerFeedbackEl.textContent = hardExam
+      ? `${attemptTag} · Incorrect — try again! (${examRem} ${examRem === 1 ? 'attempt' : 'attempts'} remaining)`
+      : `${attemptTag} · Incorrect · Listen & try again!`;
     typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-correct', 'is-incorrect', 'is-warning', 'is-transcript');
     typeAnswerFeedbackEl.classList.add('is-incorrect');
     if (isHandsFreeRunning()) {
       handleHandsFreeAttempt1Fail({
         expectedEs: spokenEs,
         score: 0,
-        wrongWord: false
+        wrongWord: false,
+        hideAnswer: hardExam
       });
-    } else {
+    } else if (!hardExam) {
       speakSpanish(spokenEs);
     }
     return;
@@ -2801,6 +3453,36 @@ function evaluateTypedAnswer({ voiceAlternatives = null } = {}) {
   startFeedbackProgressBar(isCorrect);
 }
 
+function skipPracticeModeForCurrentStage() {
+  if (state.activeView !== 'play') return;
+  if (!state.practiceMode) return;
+  if (isTopicExamActive() || state.recapDrillActive) return;
+  if (!isCategoryUnlocked(state.activeCategory)) return;
+
+  if (voiceCaptureState.activeMode === 'question') {
+    voiceCaptureState.cancelPendingRecording = true;
+    stopActiveVoiceCapture();
+  }
+  stopAllSpanishSpeech();
+  const stageKey = getActivePracticeStageKey(state.activeCategory);
+  if (stageKey) {
+    if (!(state.completedPracticeStages instanceof Set)) {
+      state.completedPracticeStages = new Set(state.completedPracticeStages || []);
+    }
+    state.completedPracticeStages.add(stageKey);
+  }
+  state.practiceMode = false;
+  state.answered = false;
+  state.practiceQueueStageKey = '';
+  state.practiceQueueIndex = 0;
+  savePersistedData();
+  hideIncorrectScreen();
+  resetExamQuantityScenarioPool();
+  syncPracticeModeCardUI({ autoSpeak: false });
+  syncProgressionUI();
+  loadQuestion();
+}
+
 function advancePracticeNextWord() {
   if (voiceCaptureState.activeMode === 'question') {
     voiceCaptureState.cancelPendingRecording = true;
@@ -2815,6 +3497,7 @@ function advancePracticeNextWord() {
     hideIncorrectScreen();
     state.answered = false;
     resetExamQuantityScenarioPool();
+    clearExamSkippedQuestions();
     syncPracticeModeCardUI({ autoSpeak: false });
     advanceQuestion();
     return;
@@ -2849,6 +3532,7 @@ function skipCurrentQuestion() {
   }
   if (voiceRedoBtn) voiceRedoBtn.disabled = true;
   if (skipQuestionBtn) skipQuestionBtn.disabled = true;
+  if (markCorrectBtn) markCorrectBtn.disabled = true;
   syncNextQuestionButtonUI();
 
   const skipKey = getSkipCooldownKeyForCurrentQuestion();
@@ -2858,9 +3542,16 @@ function skipCurrentQuestion() {
   if (!state.currentQuestionSkipRecorded) {
     state.currentQuestionSkipRecorded = true;
     voiceCaptureState.pendingIncorrectCommit = false;
-    recordOutcome(false, { skipped: true });
-    recordSkipForCooldown(skipKey);
-    savePersistedData();
+    if (state.recapDrillActive) {
+      revealDrillTranslationNow({ animate: true });
+      recordOutcome(false, { skipped: true });
+      advanceRecapDrillProgress();
+    } else {
+      recordExamSkippedQuestion(getExamSkipKeyForCurrentQuestion());
+      recordOutcome(false, { skipped: true });
+      recordSkipForCooldown(skipKey);
+      savePersistedData();
+    }
   }
   updateMemoryTipUI();
   logSpeechEvent(
@@ -2879,6 +3570,60 @@ function skipCurrentQuestion() {
   }
   speakSpanish(spokenEs);
   startFeedbackProgressBar(false);
+}
+
+function markCurrentQuestionCorrect() {
+  if (state.practiceMode) {
+    advancePracticeNextWord();
+    return;
+  }
+  if (state.answered) return;
+  if (voiceCaptureState.activeMode === 'question') {
+    voiceCaptureState.cancelPendingRecording = true;
+    stopActiveVoiceCapture();
+  }
+  voiceCaptureState.requestToken += 1;
+  voiceCaptureState.questionAudioBlob = null;
+  voiceCaptureState.questionLocalResult = null;
+  voiceCaptureState.hasSpokenAudio = false;
+  voiceCaptureState.isScoring = false;
+  voiceCaptureState.pendingIncorrectCommit = false;
+  const spokenEs = getSpokenTextForCurrentQuestion();
+  const displayAns = getCorrectAnswerDisplay();
+  state.answered = true;
+  if (answerInputEl) answerInputEl.disabled = true;
+  if (hintBtn) hintBtn.disabled = true;
+  if (micBtn) {
+    micBtn.disabled = true;
+    micBtn.classList.remove('is-submit', 'is-recording');
+  }
+  if (voiceRedoBtn) voiceRedoBtn.disabled = true;
+  if (skipQuestionBtn) skipQuestionBtn.disabled = true;
+  if (markCorrectBtn) markCorrectBtn.disabled = true;
+  syncNextQuestionButtonUI();
+
+  recordGradedOutcome(true, {
+    overriddenByUser: true,
+    manualCorrectButton: true,
+    scoredTargetEs: spokenEs
+  });
+  playCorrectSound();
+  logSpeechEvent(
+    'COMMIT',
+    `Correct button clicked — marking "${spokenEs || displayAns}" as CORRECT.`,
+    { engine: 'button', isCorrect: true, manualCorrectButton: true, expectedEs: spokenEs },
+    'ok'
+  );
+  if (inputShellEl) {
+    inputShellEl.classList.remove('has-spoken-audio', 'is-recording', 'incorrect');
+    inputShellEl.classList.add('correct');
+  }
+  if (typeAnswerFeedbackEl) {
+    typeAnswerFeedbackEl.textContent = `Correct — "${spokenEs || displayAns}"`;
+    typeAnswerFeedbackEl.classList.remove('is-invisible', 'is-incorrect', 'is-warning', 'is-transcript', 'is-analyzing');
+    typeAnswerFeedbackEl.classList.add('is-correct');
+  }
+  startFeedbackProgressBar(true);
 }
 
 function showCorrectAnswer() {
@@ -2991,25 +3736,198 @@ function syncSpeakOnlyModeUI() {
 }
 
 function syncModeVisuals() {
-  const isPlayView = state.activeView === 'play';
+  const isDrillMode = state.activeView === 'recap' || (state.activeView === 'play' && Boolean(state.recapDrillActive));
+  const isPlayView = state.activeView === 'play' && !state.recapDrillActive;
+  const isProgressionView = state.activeView === 'path';
   const isStatsView = state.activeView === 'stats';
 
   navPlayBtn.classList.toggle('active', isPlayView);
   navPlayBtn.setAttribute('aria-pressed', String(isPlayView));
+  if (navRecapBtn) {
+    navRecapBtn.classList.toggle('active', isDrillMode);
+    navRecapBtn.setAttribute('aria-pressed', String(isDrillMode));
+  }
   navStatsBtn.classList.toggle('active', isStatsView);
   navStatsBtn.setAttribute('aria-pressed', String(isStatsView));
+
+  const shellEl = document.querySelector('.app-shell');
+  if (shellEl) {
+    shellEl.classList.remove('section-play', 'section-progression', 'section-drill', 'section-stats');
+    const sectionCls = isDrillMode
+      ? 'section-drill'
+      : isProgressionView
+        ? 'section-progression'
+        : isStatsView
+          ? 'section-stats'
+          : 'section-play';
+    shellEl.classList.add(sectionCls);
+  }
   renderCategoryNav();
 }
 
 const VIEW_PANE_MAP = {
   play: viewPlayEl,
   path: viewPathEl,
+  recap: viewRecapEl,
   stats: viewStatsEl
 };
 
-function switchView(targetView) {
+let viewSlideToken = 0;
+let cancelActiveSlideWait = null;
+
+function getHeaderSlotForView(viewName, isDrillActive = Boolean(state.recapDrillActive)) {
+  if (viewName === 'path') return 1;
+  if (viewName === 'recap') return 2;
+  if (viewName === 'stats') return 3;
+  return isDrillActive ? 2 : 0;
+}
+
+function getPreviewPaneForSlot(slot, targetSlot, targetView) {
+  if (slot === targetSlot) return VIEW_PANE_MAP[targetView];
+  if (slot === 0) return viewPlayEl;
+  if (slot === 1) return viewPathEl;
+  if (slot === 2) return viewRecapEl;
+  return viewStatsEl;
+}
+
+function prepareSlotContentForPreview(slot) {
+  if (slot === 1) {
+    renderPathView();
+  } else if (slot === 2) {
+    renderRecapView();
+  } else if (slot === 3) {
+    switchStatsSubView('calendar', { immediate: true });
+  }
+}
+
+function resetAllViewPaneSlideStyles() {
+  Object.values(VIEW_PANE_MAP).forEach((el) => {
+    if (!el) return;
+    el.classList.remove('is-sliding');
+    el.style.transition = '';
+    el.style.transform = '';
+  });
+}
+
+function waitForTransformEnd(el, durationMs, token) {
+  if (typeof cancelActiveSlideWait === 'function') {
+    cancelActiveSlideWait();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      el.removeEventListener('transitionend', onEnd);
+      if (viewTransitionTimer !== null) {
+        clearTimeout(viewTransitionTimer);
+        viewTransitionTimer = null;
+      }
+      if (cancelActiveSlideWait === cancel) {
+        cancelActiveSlideWait = null;
+      }
+      resolve(ok);
+    };
+    const cancel = () => finish(false);
+    cancelActiveSlideWait = cancel;
+    const onEnd = (e) => {
+      if (e.target !== el || e.propertyName !== 'transform') return;
+      finish(viewSlideToken === token);
+    };
+    el.addEventListener('transitionend', onEnd);
+    viewTransitionTimer = setTimeout(() => {
+      finish(viewSlideToken === token);
+    }, durationMs + 160);
+  });
+}
+
+function runSingleSlideHop(outEl, inEl, dir, durationMs, easing, token) {
+  return new Promise((resolve) => {
+    if (!outEl || !inEl || outEl === inEl) {
+      resolve(true);
+      return;
+    }
+    outEl.classList.remove('hidden');
+    inEl.classList.remove('hidden');
+    outEl.classList.add('is-visible', 'is-sliding');
+    inEl.classList.add('is-visible', 'is-sliding');
+
+    outEl.style.transition = 'none';
+    inEl.style.transition = 'none';
+    outEl.style.transform = 'translate3d(0, 0, 0)';
+    inEl.style.transform = `translate3d(${dir * 100}%, 0, 0)`;
+    void inEl.offsetWidth;
+
+    requestAnimationFrame(() => {
+      if (viewSlideToken !== token) {
+        resolve(false);
+        return;
+      }
+      requestAnimationFrame(() => {
+        if (viewSlideToken !== token) {
+          resolve(false);
+          return;
+        }
+        const animStr = `transform ${durationMs}ms ${easing}`;
+        outEl.style.transition = animStr;
+        inEl.style.transition = animStr;
+        outEl.style.transform = `translate3d(${-dir * 100}%, 0, 0)`;
+        inEl.style.transform = 'translate3d(0, 0, 0)';
+
+        waitForTransformEnd(inEl, durationMs, token).then((ok) => {
+          if (!ok || viewSlideToken !== token) {
+            resolve(false);
+            return;
+          }
+          outEl.classList.add('hidden');
+          outEl.classList.remove('is-visible', 'is-sliding');
+          outEl.style.transition = '';
+          outEl.style.transform = '';
+          inEl.classList.remove('is-sliding');
+          inEl.style.transition = '';
+          inEl.style.transform = '';
+          resolve(true);
+        });
+      });
+    });
+  });
+}
+
+function activateTargetViewContent(targetView) {
+  if (targetView === 'stats') {
+    switchStatsSubView('calendar', { immediate: true });
+  } else if (targetView === 'path') {
+    renderPathView();
+  } else if (targetView === 'recap') {
+    syncProgressionUI();
+    renderRecapView();
+  } else {
+    renderPlayCategoryState();
+    syncProgressionUI();
+    if (!state.recapDrillActive && isCategoryUnlocked(state.activeCategory)) {
+      maybeOpenNewTopicEducateModal(state.activeCategory);
+      const snap = getProgressionSnapshot(state.activeCategory);
+      const missingQuestion =
+        (state.activeCategory !== 'numbers' && !resolveActivePhraseItem()) ||
+        (state.activeCategory === 'numbers' && !state.currentContext) ||
+        state.questionType !== snap.phaseQuestionType ||
+        state.direction !== snap.phaseDirection;
+      if (state.answered || missingQuestion) {
+        advanceQuestion();
+      } else if (state.questionType !== 'speak') {
+        answerInputEl.focus();
+      }
+    }
+  }
+}
+
+function switchView(targetView, { fromSlotOverride = null, toSlotOverride = null, onBeforeFinalHop = null } = {}) {
   if (!VIEW_PANE_MAP[targetView]) return;
-  if (state.activeView === targetView) {
+  const prevView = state.activeView;
+  const fromSlot = fromSlotOverride !== null ? fromSlotOverride : getHeaderSlotForView(prevView);
+  const toSlot = toSlotOverride !== null ? toSlotOverride : getHeaderSlotForView(targetView);
+
+  if (prevView === targetView && fromSlot === toSlot) {
     syncModeVisuals();
     return;
   }
@@ -3018,17 +3936,18 @@ function switchView(targetView) {
   const isPlay = targetView === 'play';
   syncModeVisuals();
 
+  if (typeof cancelActiveSlideWait === 'function') {
+    cancelActiveSlideWait();
+  }
   if (viewTransitionTimer !== null) {
     clearTimeout(viewTransitionTimer);
     viewTransitionTimer = null;
   }
-
-  const incomingEl = VIEW_PANE_MAP[targetView];
-  const outgoingEls = Object.entries(VIEW_PANE_MAP)
-    .filter(([key, el]) => key !== targetView && el)
-    .map(([, el]) => el);
+  viewSlideToken += 1;
+  const token = viewSlideToken;
 
   if (!isPlay) {
+    clearDrillRevealTimer();
     pauseHandsFreeSession('manual-interaction');
     pauseStudyTimerNow();
     clearFeedbackTimer();
@@ -3042,38 +3961,87 @@ function switchView(targetView) {
     dismissTransientModalsForModeSwitch({ stopHandsFree: false });
   }
 
-  outgoingEls.forEach((el) => el.classList.remove('is-visible'));
+  const incomingEl = VIEW_PANE_MAP[targetView];
+  const outgoingEl = VIEW_PANE_MAP[prevView];
 
-  viewTransitionTimer = setTimeout(() => {
-    viewTransitionTimer = null;
-    outgoingEls.forEach((el) => el.classList.add('hidden'));
-    incomingEl.classList.remove('hidden');
-    void incomingEl.offsetWidth;
-    incomingEl.classList.add('is-visible');
+  // If no spatial movement (e.g. Drill <-> Recap Information at slot 2), swap cleanly
+  if (fromSlot === toSlot) {
+    resetAllViewPaneSlideStyles();
+    Object.entries(VIEW_PANE_MAP).forEach(([key, el]) => {
+      if (!el) return;
+      el.classList.toggle('hidden', key !== targetView);
+      el.classList.toggle('is-visible', key === targetView);
+    });
+    if (typeof onBeforeFinalHop === 'function') onBeforeFinalHop();
+    activateTargetViewContent(targetView);
+    return;
+  }
 
-    if (targetView === 'stats') {
-      switchStatsSubView('calendar', { immediate: true });
-    } else if (targetView === 'path') {
-      renderPathView();
+  const dir = toSlot > fromSlot ? 1 : -1;
+
+  // Clean up any panes not starting as outgoingEl
+  resetAllViewPaneSlideStyles();
+  Object.values(VIEW_PANE_MAP).forEach((el) => {
+    if (!el) return;
+    if (el !== outgoingEl) {
+      el.classList.add('hidden');
+      el.classList.remove('is-visible');
     } else {
-      renderPlayCategoryState();
-      syncProgressionUI();
-      if (isCategoryUnlocked(state.activeCategory)) {
-        maybeOpenNewTopicEducateModal(state.activeCategory);
-        const snap = getProgressionSnapshot(state.activeCategory);
-        const missingQuestion =
-          (state.activeCategory !== 'numbers' && !resolveActivePhraseItem()) ||
-          (state.activeCategory === 'numbers' && !state.currentContext) ||
-          state.questionType !== snap.phaseQuestionType ||
-          state.direction !== snap.phaseDirection;
-        if (state.answered || missingQuestion) {
-          advanceQuestion();
-        } else if (state.questionType !== 'speak') {
-          answerInputEl.focus();
-        }
-      }
+      el.classList.remove('hidden');
+      el.classList.add('is-visible');
     }
-  }, 180);
+  });
+
+  (async () => {
+    if (typeof onBeforeFinalHop === 'function') onBeforeFinalHop();
+    activateTargetViewContent(targetView);
+
+    if (outgoingEl === incomingEl && incomingEl) {
+      // Same DOM pane (e.g. Play <-> Drill): slide directly in from target direction
+      incomingEl.classList.remove('hidden');
+      incomingEl.classList.add('is-visible', 'is-sliding');
+      incomingEl.style.transition = 'none';
+      incomingEl.style.transform = `translate3d(${dir * 100}%, 0, 0)`;
+      void incomingEl.offsetWidth;
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          if (viewSlideToken !== token) {
+            resolve(false);
+            return;
+          }
+          requestAnimationFrame(() => {
+            if (viewSlideToken !== token) {
+              resolve(false);
+              return;
+            }
+            incomingEl.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+            incomingEl.style.transform = 'translate3d(0, 0, 0)';
+            waitForTransformEnd(incomingEl, 240, token).then((ok) => {
+              resolve(ok);
+            });
+          });
+        });
+      });
+    } else {
+      const ok = await runSingleSlideHop(
+        outgoingEl,
+        incomingEl,
+        dir,
+        240,
+        'cubic-bezier(0.22, 1, 0.36, 1)',
+        token
+      );
+      if (!ok || viewSlideToken !== token) return;
+    }
+
+    if (viewSlideToken !== token) return;
+    resetAllViewPaneSlideStyles();
+    Object.entries(VIEW_PANE_MAP).forEach(([key, el]) => {
+      if (!el) return;
+      el.classList.toggle('hidden', key !== targetView);
+      el.classList.toggle('is-visible', key === targetView);
+    });
+  })();
 }
 
 function switchCategory(catId) {
@@ -3087,7 +4055,9 @@ function switchCategory(catId) {
     state.practiceMode = false;
     state.practiceQueueStageKey = '';
     state.practiceQueueIndex = 0;
+    state.examRetakeRun = null;
     resetExamQuantityScenarioPool();
+    clearExamSkippedQuestions();
   }
   setPathExpandedUnitId(catId);
   const isUnlocked = isCategoryUnlocked(catId);
@@ -3199,15 +4169,119 @@ function wireAppEventListeners() {
   if (skipQuestionBtn) {
     skipQuestionBtn.addEventListener('click', skipCurrentQuestion);
   }
+  if (markCorrectBtn) {
+    markCorrectBtn.addEventListener('click', markCurrentQuestionCorrect);
+  }
   pauseProgressBtn.addEventListener('click', handlePauseProgressClick);
 
-  navPlayBtn.addEventListener('click', () => {
-    if (state.activeView !== 'play') {
-      switchView('play');
-    } else {
+  const startRecapDrillNow = ({ unitFilter = 'all', issueFilter = 'all' } = {}) => {
+    const prevSlot = getHeaderSlotForView(state.activeView, Boolean(state.recapDrillActive));
+    state.recapDrillUnitFilter = unitFilter || 'all';
+    state.recapDrillIssueFilter = issueFilter || 'all';
+    const queue = initRecapDrillQueue(state.recapDrillUnitFilter, state.recapDrillIssueFilter);
+    if (queue.length === 0) {
+      state.recapDrillActive = false;
+      switchView('recap', { fromSlotOverride: prevSlot, toSlotOverride: 2 });
+      return;
+    }
+    const applyDrillState = () => {
+      state.weakDrillActive = false;
+      state.polishDrillActive = false;
+      state.revisionDrillActive = false;
+      state.recapDrillRound = 1;
+      state.recapDrillActive = true;
+      state.practiceMode = false;
       syncModeVisuals();
+      syncWeakDrillBannerUI();
+      syncProgressionUI();
+      loadQuestion();
+    };
+    if (prevSlot !== 2) {
+      // Slide through intermediate tabs (e.g. Play -> Progression -> Drill) before updating viewPlayEl to Drill
+      state.recapDrillActive = true;
+      switchView('play', {
+        fromSlotOverride: prevSlot,
+        toSlotOverride: 2,
+        onBeforeFinalHop: applyDrillState
+      });
+    } else if (state.activeView !== 'play') {
+      state.recapDrillActive = true;
+      switchView('play', {
+        fromSlotOverride: 2,
+        toSlotOverride: 2,
+        onBeforeFinalHop: applyDrillState
+      });
+    } else {
+      applyDrillState();
+    }
+  };
+
+  navPlayBtn.addEventListener('click', () => {
+    const prevSlot = getHeaderSlotForView(state.activeView, Boolean(state.recapDrillActive));
+    const wasInDrill = Boolean(
+      state.recapDrillActive || state.revisionDrillActive || state.weakDrillActive || state.polishDrillActive
+    );
+    const applyPlayState = () => {
+      state.recapDrillActive = false;
+      state.revisionDrillActive = false;
+      state.weakDrillActive = false;
+      state.polishDrillActive = false;
+      state.recapDrillQueue = [];
+      state.recapDrillCompletedCount = 0;
+      state.recapDrillCursor = 0;
+      const currentProgUnit = getHighestUnlockedCategoryId();
+      const needsUnitRestore = Boolean(currentProgUnit && CATEGORIES[currentProgUnit] && state.activeCategory !== currentProgUnit);
+      if (needsUnitRestore) {
+        switchCategory(currentProgUnit);
+      }
+      syncWeakDrillBannerUI();
+      syncModeVisuals();
+      syncProgressionUI();
+      if (wasInDrill && !needsUnitRestore) {
+        loadQuestion();
+      }
+    };
+    if (prevSlot !== 0) {
+      state.recapDrillActive = false;
+      switchView('play', {
+        fromSlotOverride: prevSlot,
+        toSlotOverride: 0,
+        onBeforeFinalHop: applyPlayState
+      });
+    } else if (state.activeView !== 'play') {
+      switchView('play', {
+        fromSlotOverride: 0,
+        toSlotOverride: 0,
+        onBeforeFinalHop: applyPlayState
+      });
+    } else {
+      applyPlayState();
     }
   });
+  if (navRecapBtn) {
+    navRecapBtn.addEventListener('click', () => {
+      startRecapDrillNow({ unitFilter: 'all', issueFilter: 'all' });
+    });
+  }
+  if (hudModeBadgeEl) {
+    hudModeBadgeEl.addEventListener('click', () => {
+      if (hudModeBadgeEl.classList.contains('is-clickable-skip')) {
+        skipPracticeModeForCurrentStage();
+      }
+    });
+    hudModeBadgeEl.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && hudModeBadgeEl.classList.contains('is-clickable-skip')) {
+        e.preventDefault();
+        skipPracticeModeForCurrentStage();
+      }
+    });
+  }
+
+  if (hudOpenRecapBtn) {
+    hudOpenRecapBtn.addEventListener('click', () => {
+      switchView('recap');
+    });
+  }
   navStatsBtn.addEventListener('click', () => switchView('stats'));
 
   if (trackingToggleBtn) {
@@ -3238,11 +4312,11 @@ function wireAppEventListeners() {
       pauseMs: 650,
       rateOverride: 0.85,
       onWordStart: (activeIdx) => {
-        if (!promptSubtextEl || !state.practiceMode) return;
+        if (!promptSubtextEl || (!state.practiceMode && !state.recapDrillActive)) return;
         renderPracticeSpanishWords(displayText, activeIdx);
       },
       onDone: () => {
-        if (promptSubtextEl && state.practiceMode) {
+        if (promptSubtextEl && (state.practiceMode || state.recapDrillActive)) {
           renderPracticeSpanishWords(getDisplaySpanishForCurrentQuestion());
         }
       }
@@ -3302,9 +4376,13 @@ function wireAppEventListeners() {
     }
   });
 
+  document.getElementById('drill-reveal-timer')?.addEventListener('click', () => {
+    toggleDrillRevealTimerPause();
+  });
+
   if (promptSubtextEl) {
     promptSubtextEl.addEventListener('click', (e) => {
-      if (!state.practiceMode) return;
+      if (!state.practiceMode && !state.recapDrillActive) return;
       const wordBtn = e.target.closest('.practice-word-btn');
       if (!wordBtn) return;
       const word = wordBtn.dataset.practiceWord || wordBtn.textContent || '';
@@ -3335,8 +4413,38 @@ function wireAppEventListeners() {
       state.weakDrillActive = false;
       state.polishDrillActive = false;
       state.revisionDrillActive = false;
+      state.recapDrillActive = false;
+      state.recapDrillQueue = [];
+      state.recapDrillCompletedCount = 0;
+      state.recapDrillCursor = 0;
       syncWeakDrillBannerUI();
+      syncProgressionUI();
       loadQuestion();
+    });
+  }
+
+  // Settings -> Learning Preferences: Recap Explanation Toggle
+  const recapExplanationToggleBtn = document.getElementById('recap-explanation-toggle-btn');
+  const recapExplanationToggleLabel = document.getElementById('recap-explanation-toggle-label');
+  const syncRecapExplanationToggleUI = () => {
+    const enabled = state.recapExplanationEnabled !== false;
+    if (recapExplanationToggleBtn) {
+      recapExplanationToggleBtn.classList.toggle('is-on', enabled);
+      recapExplanationToggleBtn.setAttribute('aria-checked', String(enabled));
+    }
+    if (recapExplanationToggleLabel) {
+      recapExplanationToggleLabel.textContent = enabled ? 'On' : 'Off';
+    }
+  };
+  syncRecapExplanationToggleUI();
+  if (recapExplanationToggleBtn) {
+    recapExplanationToggleBtn.addEventListener('click', () => {
+      state.recapExplanationEnabled = state.recapExplanationEnabled === false;
+      syncRecapExplanationToggleUI();
+      savePersistedData();
+      if (state.activeView === 'recap') {
+        renderRecapView();
+      }
     });
   }
 
@@ -3419,6 +4527,7 @@ function wireAppEventListeners() {
         syncSpeechPreferencesUI();
         syncWeakDrillBannerUI();
         updateDailyGoalUI();
+        updateStudyTimerUI();
         renderCategoryNav();
         renderPlayCategoryState();
         syncProgressionUI();
@@ -3438,7 +4547,7 @@ function wireAppEventListeners() {
     deleteProgressBtn.addEventListener('click', () => {
       openDataConfirmModal({
         title: 'Delete All Progress?',
-        message: 'This will permanently erase all recorded answers, streaks, mastery stats, calendar history, and stage progress. Export a backup first if you want to keep a copy.',
+        message: 'This will permanently erase all recorded answers, streaks, mastery stats, and stage progress. Your recorded time spent will be preserved. Export a backup first if you want to keep a copy.',
         confirmLabel: 'Delete All Data',
         onConfirm: () => {
           resetAllProgressData();
@@ -3450,6 +4559,7 @@ function wireAppEventListeners() {
           syncSpeechPreferencesUI();
           syncWeakDrillBannerUI();
           updateDailyGoalUI();
+          updateStudyTimerUI();
           renderCategoryNav();
           renderPlayCategoryState();
           syncProgressionUI();
@@ -3582,7 +4692,7 @@ function wireAppEventListeners() {
       if (state.activeView !== 'play') return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (!isCategoryUnlocked(state.activeCategory)) return;
+      if (!state.recapDrillActive && !isCategoryUnlocked(state.activeCategory)) return;
       if (isAnyLearnOverlayOpen()) return;
       const nextWordBtn = document.getElementById('practice-next-btn');
       const practiceBarEl = document.getElementById('practice-controls-bar');
@@ -3876,19 +4986,22 @@ function initApp() {
     onSwitchCategory: switchCategory,
     onSwitchView: switchView,
     onStageSelected: ({ catId }) => {
+      state.recapDrillActive = false;
+      state.recapDrillQueue = [];
+      state.recapDrillCompletedCount = 0;
+      state.recapDrillCursor = 0;
       setPathExpandedUnitId(catId);
       resetExamQuantityScenarioPool();
+    clearExamSkippedQuestions();
       syncPanamaSettingsUI();
       updateTopMetrics();
       syncModeVisuals();
       syncWeakDrillBannerUI();
     },
+    getPracticeProgress: getPracticeStageProgress,
     onHandsFreeStageComplete: handleHandsFreeStageComplete,
     onHandsFreeExamFailed: () => {
-      pauseHandsFreeSession(
-        'stage-complete',
-        'Topic Exam finished below 90% — review your score and click Retake Exam.'
-      );
+      // Keep Autopilot enabled so clicking Retake Exam resumes Hands-Free seamlessly
     }
   });
 
@@ -3907,17 +5020,20 @@ function initApp() {
           ? getQuantityScenarioMissCount(state.currentContext.quantityScenarioId)
           : 0
     }),
-    isPlayViewUnlocked: () => state.activeView === 'play' && isCategoryUnlocked(state.activeCategory),
+    isPlayViewUnlocked: () => state.activeView === 'play' && (Boolean(state.recapDrillActive) || isCategoryUnlocked(state.activeCategory)),
     onMarkWordIntroduced: markWordIntroducedInHandsFree,
     onStartRetryRound: startRetryRoundFromIncorrectScreen,
     onContinueFromIncorrect: continueFromIncorrectScreen,
+    onOverrideIncorrectAsCorrect: overrideIncorrectAsCorrect,
     onSkipQuestion: skipCurrentQuestion,
+    onRevealDrillTranslation: () => revealDrillTranslationNow({ animate: true }),
     onPracticeAdvance: advancePracticeNextWord,
     onEnterGradedFromPractice: () => {
       state.practiceMode = false;
       hideIncorrectScreen();
       state.answered = false;
       resetExamQuantityScenarioPool();
+    clearExamSkippedQuestions();
       syncPracticeModeCardUI({ autoSpeak: false });
       loadQuestion();
     },
@@ -3970,6 +5086,9 @@ function initApp() {
       advancePracticeNextWord();
     },
     onAttemptFailed: () => {
+      if (state.recapDrillActive) {
+        revealDrillTranslationNow({ animate: true });
+      }
       updateMemoryTipUI();
       syncSlotOptionsDropdownUI();
     },
@@ -4013,6 +5132,12 @@ function initApp() {
   });
   document.getElementById('incorrect-screen-retry-btn')?.addEventListener('click', () => {
     startRetryRoundFromIncorrectScreen();
+  });
+  document.getElementById('incorrect-screen-override-yes-btn')?.addEventListener('click', () => {
+    overrideIncorrectAsCorrect();
+  });
+  document.getElementById('incorrect-screen-override-no-btn')?.addEventListener('click', () => {
+    continueFromIncorrectScreen();
   });
   document.getElementById('incorrect-screen-play-spanish-btn')?.addEventListener('click', () => {
     handleHandsFreeManualInteraction('manual-interaction');
@@ -4088,6 +5213,7 @@ function initApp() {
       state.weakDrillActive = false;
       state.polishDrillActive = false;
       state.revisionDrillActive = false;
+      state.recapDrillActive = false;
       switchView('play');
       switchCategory(unitId);
     },
@@ -4096,10 +5222,58 @@ function initApp() {
       if (revList.length === 0) return;
       state.weakDrillActive = false;
       state.polishDrillActive = false;
+      state.recapDrillActive = false;
       state.practiceMode = false;
       state.revisionDrillActive = true;
       switchView('play');
       syncWeakDrillBannerUI();
+      loadQuestion();
+    },
+    onEnableStagePractice: (unitId, stageIndex) => {
+      const cat = CATEGORIES[unitId];
+      if (!cat || !isCategoryUnlocked(unitId)) return;
+      const stage = cat.stages?.[stageIndex];
+      if (!stage || stage.isExam) return;
+      const practiceStageKey = `${unitId}:${stage.stageKey || `s${stageIndex}`}`;
+      if (state.completedPracticeStages instanceof Set) {
+        state.completedPracticeStages.delete(practiceStageKey);
+      }
+      if (state.practicedStageItems && typeof state.practicedStageItems === 'object') {
+        delete state.practicedStageItems[practiceStageKey];
+      }
+      state.weakDrillActive = false;
+      state.polishDrillActive = false;
+      state.revisionDrillActive = false;
+      state.recapDrillActive = false;
+      state.activeCategory = unitId;
+      selectStageInProgression(unitId, stageIndex);
+      state.practiceMode = true;
+      state.practiceQueueStageKey = '';
+      state.practiceQueueIndex = 0;
+      state.answered = false;
+      savePersistedData();
+      switchView('play');
+      syncWeakDrillBannerUI();
+      syncPracticeModeCardUI({ autoSpeak: false });
+      syncProgressionUI();
+      loadQuestion();
+    }
+  });
+  registerRecapViewHooks({
+    onStartRecapDrill: ({ unitFilter = 'all', issueFilter = 'all' } = {}) => {
+      state.recapDrillUnitFilter = unitFilter || 'all';
+      state.recapDrillIssueFilter = issueFilter || 'all';
+      const queue = initRecapDrillQueue(state.recapDrillUnitFilter, state.recapDrillIssueFilter);
+      if (queue.length === 0) return;
+      state.weakDrillActive = false;
+      state.polishDrillActive = false;
+      state.revisionDrillActive = false;
+      state.recapDrillRound = 1;
+      state.recapDrillActive = true;
+      state.practiceMode = false;
+      switchView('play');
+      syncWeakDrillBannerUI();
+      syncProgressionUI();
       loadQuestion();
     }
   });

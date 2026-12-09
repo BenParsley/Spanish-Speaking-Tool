@@ -20,6 +20,8 @@ import {
   getA1OverallProgress,
   getProgressionSnapshot,
   getStageMasteryStatus,
+  resetStageCompletionInProgression,
+  retakeStageInProgression,
   selectStageInProgression,
   undoSkipStageInProgression
 } from './progression.js';
@@ -27,8 +29,10 @@ import {
   isCategoryCompleted,
   isCategoryUnlocked,
   isTrackingDisabled,
+  isWordTrashed,
   savePersistedData,
-  state
+  state,
+  toggleTrashWord
 } from './state.js';
 import { escapeHtmlText } from './utils.js';
 
@@ -38,7 +42,8 @@ let pathUnitFadeTimer = null;
 const openTimelineStageKeys = new Set();
 let pathViewHooks = {
   onPracticeUnit: () => { },
-  onStartRevisionDrill: () => { }
+  onStartRevisionDrill: () => { },
+  onEnableStagePractice: () => { }
 };
 
 export function registerPathViewHooks(hooks = {}) {
@@ -101,6 +106,7 @@ function getLowCompletionRevisionItems() {
     const unitCode = cat.a1Code || cat.label;
     if (catId === 'numbers') {
       for (let n = NUMBER_MIN; n <= NUMBER_MAX; n += 1) {
+        if (isWordTrashed(`num:${n}`)) continue;
         const entry = state.counts?.[n];
         const c = Math.max(0, Number(entry?.correct) || 0);
         const inc = Math.max(0, Number(entry?.incorrect) || 0);
@@ -109,6 +115,7 @@ function getLowCompletionRevisionItems() {
         const pct = Math.round((c / total) * 100);
         if (pct < 75) {
           rows.push({
+            trashKey: `num:${n}`,
             unitCode,
             es: SPANISH_NUMBERS[n] || String(n),
             en: String(n),
@@ -122,6 +129,7 @@ function getLowCompletionRevisionItems() {
     } else {
       const items = getItemsForCategory(catId);
       items.forEach((item) => {
+        if (isWordTrashed(item.id)) return;
         const entry = state.phraseCounts?.[item.id];
         const c = Math.max(0, Number(entry?.correct) || 0);
         const inc = Math.max(0, Number(entry?.incorrect) || 0);
@@ -130,6 +138,7 @@ function getLowCompletionRevisionItems() {
         const pct = Math.round((c / total) * 100);
         if (pct < 75) {
           rows.push({
+            trashKey: item.id,
             unitCode,
             es: item.es,
             spokenEs: getSpeakableSpanishForItem(item) || item.es,
@@ -158,7 +167,7 @@ export function renderPathView() {
       : (CATEGORIES[state.activeCategory] ? state.activeCategory : CATEGORY_ORDER[0]);
   const revisionItems = getLowCompletionRevisionItems();
 
-  // 1. Left Visual Progression Rail (A1.1 -> A1.8 -> A1)
+  // 1. Left Visual Progression Rail (A1.1 -> A1.10 -> A1)
   const railNodesHTML = CATEGORY_ORDER.map((unitId, unitIdx) => {
     const { unitMeta, unitSnap, unitUnlocked, unitDone, completedSet, skippedSet } =
       getUnitTimelineSkills(unitId);
@@ -248,10 +257,10 @@ export function renderPathView() {
               ${revisionItems
                 .map(
                   (r) => `
-                <tr>
+                <tr class="stage-vocab-row is-trashable" data-vocab-trash-row="${escapeHtmlText(r.trashKey)}" title="Click word to show trash option">
                   <td><span class="learn-revision-unit-tag">${escapeHtmlText(r.unitCode)}</span></td>
                   <td class="stage-vocab-es"><div class="stage-vocab-es-inner"><button type="button" class="learn-audio-play-btn" data-speak-es="${escapeHtmlText(r.spokenEs || r.es)}" aria-label="Listen to ${escapeHtmlText(r.spokenEs || r.es)}" title="Hear pronunciation"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /></svg></button><span>${escapeHtmlText(r.es)}</span></div></td>
-                  <td class="stage-vocab-en">${escapeHtmlText(r.en)}</td>
+                  <td class="stage-vocab-en"><div class="stage-vocab-en-inner"><span>${escapeHtmlText(r.en)}</span><span class="stage-vocab-en-actions"><button type="button" class="learn-vocab-trash-btn" data-trash-word="${escapeHtmlText(r.trashKey)}" aria-label="Trash ${escapeHtmlText(r.es)}" title="Trash word (exclude from future questions)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></svg></button></span></div></td>
                   <td class="num-col learn-revision-pct-cell" title="${r.correct}/${r.total} correct (${r.incorrect} missed)">${r.pct}% <span class="learn-revision-frac">(${r.correct}/${r.total})</span></td>
                 </tr>
               `
@@ -299,14 +308,16 @@ export function renderPathView() {
               const isSkippedStage = skippedSet.has(stageIdx);
               const isIntroOff = Boolean(state.skippedIntroStages?.has(sKey));
               const examBadge = stage.isExam ? ' <span class="exam-stage-badge">EXAM</span>' : '';
-              const goControl = isActiveStage
-                ? '<span class="stage-current-badge" title="Currently active stage">Current</span>'
-                : `<button type="button" class="stage-go-btn" data-cog-go-stage="${sKey}" title="Play ${escapeHtmlText(stage.label)}">${stage.isExam ? 'Take Exam' : 'Play'}</button>`;
+              const goControl = isDoneStage && !isSkippedStage
+                ? `<button type="button" class="stage-go-btn" data-cog-retake-stage="${sKey}" title="${stage.isExam ? `Retake ${escapeHtmlText(stage.label)} without resetting your Passed status` : `Retake ${escapeHtmlText(stage.label)} without resetting completion`}">${stage.isExam ? 'Retake' : 'Retake'}</button>`
+                : isActiveStage
+                  ? '<span class="stage-current-badge" title="Currently active stage">Current</span>'
+                  : `<button type="button" class="stage-go-btn" data-cog-go-stage="${sKey}" title="Play ${escapeHtmlText(stage.label)}">${stage.isExam ? 'Take Exam' : 'Play'}</button>`;
               const introControl = `<button type="button" class="stage-intro-toggle-btn${isIntroOff ? ' is-off' : ''}" data-cog-toggle-intro="${sKey}" title="Toggle new-word introduction popups for this stage">${isIntroOff ? 'Intros: Off' : 'Intros: On'}</button>`;
               const skipControl = isSkippedStage
                 ? `<button type="button" class="unit-cog-undo-skip-btn" data-cog-undo-skip-stage="${sKey}" title="Undo skip for ${escapeHtmlText(stage.label)}">Undo Skip</button>`
                 : isDoneStage
-                  ? '<span class="unit-cog-status-tag is-done">Done</span>'
+                  ? `<button type="button" class="unit-cog-reset-btn" data-cog-reset-stage="${sKey}" title="Reset completion status for ${escapeHtmlText(stage.label)} (wipes Done / Passed state)">Reset</button>`
                   : `<button type="button" class="unit-cog-skip-btn" data-cog-skip-stage="${sKey}" title="Skip ${escapeHtmlText(stage.label)}">Skip</button>`;
               return `
                 <div class="unit-cog-stage-row">
@@ -390,7 +401,22 @@ export function renderPathView() {
                 : 'Open';
 
       const nodeBadge = stage.isExam ? 'E' : String(stageIdx + 1);
-      const examBadgeHTML = stage.isExam ? '<span class="exam-stage-badge">EXAM · 90%</span>' : '';
+      const examBadgeHTML = stage.isExam ? '<span class="exam-stage-badge">EXAM · 85%</span>' : '';
+      const practiceStageKey = `${selectedUnitId}:${stage.stageKey || `s${stageIdx}`}`;
+      const isPracticeOff =
+        state.completedPracticeStages instanceof Set &&
+        state.completedPracticeStages.has(practiceStageKey);
+      const stagePracticeBarHTML =
+        unitUnlocked && !stage.isExam
+          ? `<div class="stage-practice-toggle-bar">
+              <span class="stage-practice-toggle-status${isPracticeOff ? ' is-off' : ' is-on'}">
+                ${isPracticeOff ? 'Practice Mode skipped for this stage' : 'Practice Mode enabled for this stage'}
+              </span>
+              <button type="button" class="stage-practice-enable-btn${isPracticeOff ? ' is-enable' : ''}" data-enable-stage-practice="${stageCompoundKey}" title="${isPracticeOff ? 'Re-enable Practice Mode for this stage' : 'Open Practice Mode for this stage'}">
+                ${isPracticeOff ? 'Enable Practice Mode' : 'Practice Stage →'}
+              </button>
+            </div>`
+          : '';
 
       return `
         <div class="${stageCls}" data-toggle-stage="${stageCompoundKey}" data-stage-card="${stageCompoundKey}" role="button" tabindex="0" aria-expanded="${isStageVocabOpen}">
@@ -408,6 +434,7 @@ export function renderPathView() {
             <div class="learn-stage-desc">${escapeHtmlText(stage.desc)}</div>
             <div class="timeline-stage-collapse${isStageVocabOpen ? ' is-open' : ''}" aria-hidden="${!isStageVocabOpen}">
               <div class="timeline-stage-collapse-inner">
+                ${stagePracticeBarHTML}
                 ${buildStageVocabTableHTML(selectedUnitId, stageIdx)}
               </div>
             </div>
@@ -559,6 +586,32 @@ export function renderPathView() {
     });
   });
 
+  pathBodyEl.querySelectorAll('[data-cog-retake-stage]').forEach((retakeBtn) => {
+    retakeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sKey = retakeBtn.dataset.cogRetakeStage;
+      if (!sKey || !sKey.includes(':')) return;
+      const [unitId, idxStr] = sKey.split(':');
+      const stageIndex = Number(idxStr);
+      if (!unitId || !Number.isInteger(stageIndex)) return;
+      openUnitCogId = null;
+      retakeStageInProgression(unitId, stageIndex);
+    });
+  });
+
+  pathBodyEl.querySelectorAll('[data-cog-reset-stage]').forEach((resetBtn) => {
+    resetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sKey = resetBtn.dataset.cogResetStage;
+      if (!sKey || !sKey.includes(':')) return;
+      const [unitId, idxStr] = sKey.split(':');
+      const stageIndex = Number(idxStr);
+      if (!unitId || !Number.isInteger(stageIndex)) return;
+      resetStageCompletionInProgression(unitId, stageIndex);
+      renderPathView();
+    });
+  });
+
   pathBodyEl.querySelectorAll('[data-cog-toggle-intro]').forEach((toggleBtn) => {
     toggleBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -599,6 +652,19 @@ export function renderPathView() {
       if (!unitId || !Number.isInteger(stageIndex)) return;
       undoSkipStageInProgression(unitId, stageIndex);
       renderPathView();
+    });
+  });
+
+  // Wire per-stage Enable Practice Mode button
+  pathBodyEl.querySelectorAll('[data-enable-stage-practice]').forEach((enableBtn) => {
+    enableBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sKey = enableBtn.dataset.enableStagePractice;
+      if (!sKey || !sKey.includes(':')) return;
+      const [unitId, idxStr] = sKey.split(':');
+      const stageIndex = Number(idxStr);
+      if (!unitId || !Number.isInteger(stageIndex)) return;
+      pathViewHooks.onEnableStagePractice(unitId, stageIndex);
     });
   });
 
@@ -653,6 +719,29 @@ export function renderPathView() {
       audioBtn.classList.add('is-playing');
       speakSpanish(text);
       setTimeout(() => audioBtn.classList.remove('is-playing'), 900);
+    });
+  });
+
+  // Wire word row click (reveals trash-can action) and trash-can toggle button
+  pathBodyEl.querySelectorAll('[data-vocab-trash-row]').forEach((rowEl) => {
+    rowEl.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      e.stopPropagation();
+      const wasSelected = rowEl.classList.contains('is-row-selected');
+      pathBodyEl.querySelectorAll('.stage-vocab-row.is-row-selected').forEach((other) => {
+        if (other !== rowEl) other.classList.remove('is-row-selected');
+      });
+      rowEl.classList.toggle('is-row-selected', !wasSelected);
+    });
+  });
+
+  pathBodyEl.querySelectorAll('[data-trash-word]').forEach((trashBtn) => {
+    trashBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const trashKey = trashBtn.dataset.trashWord;
+      if (!trashKey) return;
+      toggleTrashWord(trashKey);
+      renderPathView();
     });
   });
 

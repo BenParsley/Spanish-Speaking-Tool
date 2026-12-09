@@ -14,8 +14,14 @@ import {
 import {
   dailyGoalFooterEl,
   dailyGoalMilestoneEl,
+  hudJumpNextBtn,
+  hudModeBadgeEl,
+  hudNextUnlockEl,
+  hudOpenRecapBtn,
   hudProgressionFillEl,
-  hudStageTitleEl,
+  hudReqPillsEl,
+  hudStagePositionEl,
+  hudStageStepperEl,
   stageProgressionHudEl,
   subjectCompleteDescEl,
   subjectCompleteModalBackdropEl,
@@ -33,15 +39,16 @@ import {
   STAGE_ITEM_MIN_CORRECT,
   STAGE_PHRASE_MULTIPLIER,
   TOPIC_EXAM_MIN_ACCURACY,
-  TOPIC_EXAM_QUESTION_COUNT,
   createDefaultProgressionConfig,
   createEmptySkillsMap,
   getNumbersStageEffectiveItemCount,
   getStageSkillTargets,
+  getTopicExamQuestionCount,
   normalizeProgressionConfig,
   normalizeSkillsMap
 } from './progression-core.js';
 import {
+  clearExamSkippedQuestions,
   getActiveSkillPillars,
   getHighestUnlockedCategoryId,
   getPreviousBlockingCategory,
@@ -53,12 +60,13 @@ import {
   state
 } from './state.js';
 import { normalizeSeenSkills } from './tracking-schema.js';
-import { escapeHtmlText } from './utils.js';
+import { escapeHtmlText, getLocalDateKey } from './utils.js';
 
 let pendingSubjectNextId = null;
 let pendingAwardFollowup = null;
 let pendingReintroduceSkillKey = null;
 let progressionMilestoneTimer = null;
+let hudJumpNextTarget = null;
 
 function flashProgressionMilestone(message) {
   if (!dailyGoalMilestoneEl || !dailyGoalFooterEl || !message) return;
@@ -87,6 +95,7 @@ let progressionHooks = {
   onSwitchCategory: () => { },
   onSwitchView: () => { },
   onStageSelected: () => { },
+  getPracticeProgress: () => null,
   onHandsFreeStageComplete: () => false,
   onHandsFreeExamFailed: () => { }
 };
@@ -263,6 +272,14 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
       ? getNumbersStageEffectiveItemCount(stageIndex)
       : getItemsForStage(category.id, stageIndex).length;
   const isExamStage = Boolean(stage?.isExam);
+  const activeExamRetake =
+    isExamStage &&
+    state.examRetakeRun &&
+    state.examRetakeRun.catId === category.id &&
+    state.examRetakeRun.stageIndex === stageIndex
+      ? state.examRetakeRun
+      : null;
+  const examQuestionCount = getTopicExamQuestionCount(category.id, state.trashedWords);
   const safeCfg = normalizeProgressionConfig(config);
   const topicOverride = safeCfg.perTopicOverrides?.[category.id] || null;
   const minAccuracy = isExamStage
@@ -277,21 +294,25 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
   const rawRecent = Array.isArray(progress.recentOutcomes) ? progress.recentOutcomes : [];
   const skills = {};
   activePillars.concat(SKILL_PILLARS.filter((k) => !activePillars.includes(k))).forEach((key) => {
-    const raw = progress.skills && progress.skills[key] ? progress.skills[key] : { correct: 0, total: 0 };
+    const raw = activeExamRetake
+      ? { correct: activeExamRetake.correct, total: activeExamRetake.total }
+      : progress.skills && progress.skills[key]
+        ? progress.skills[key]
+        : { correct: 0, total: 0 };
     const total = Math.max(0, Math.floor(Number(raw.total) || 0));
     const correct = Math.min(total, Math.max(0, Math.floor(Number(raw.correct) || 0)));
     const target = isExamStage
-      ? TOPIC_EXAM_QUESTION_COUNT
+      ? examQuestionCount
       : stageWordCount > 0
         ? Math.max(8, Math.round(stageWordCount * volumeMult))
         : baseTargets[key];
     const rollingWindowSize = isExamStage
-      ? TOPIC_EXAM_QUESTION_COUNT
+      ? examQuestionCount
       : stageWordCount > 0
         ? Math.max(8, Math.round(stageWordCount * windowMult))
         : Math.max(12, Math.round(baseTargets[key] * 0.75));
     const maxAttempts = isExamStage
-      ? TOPIC_EXAM_QUESTION_COUNT
+      ? examQuestionCount
       : Math.max(30, target + 15);
     // Always evaluate regular stage accuracy on the recent rolling window whenever recent outcomes exist
     const useRolling = !isExamStage && rawRecent.length > 0;
@@ -299,12 +320,15 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
     const rollingCorrect = useRolling ? rollingWin.filter(Boolean).length : correct;
     const rollingTotal = useRolling ? rollingWin.length : total;
     const acc = rollingTotal > 0 ? (rollingCorrect / rollingTotal) * 100 : 0;
-    const accRounded = Math.round(acc);
+    const accRounded =
+      isExamStage && acc < TOPIC_EXAM_MIN_ACCURACY
+        ? Math.min(TOPIC_EXAM_MIN_ACCURACY - 1, Math.floor(acc))
+        : Math.round(acc);
     const accuracyMet = isExamStage
-      ? total >= TOPIC_EXAM_QUESTION_COUNT && acc >= TOPIC_EXAM_MIN_ACCURACY
+      ? total >= examQuestionCount && acc >= TOPIC_EXAM_MIN_ACCURACY
       : rollingTotal > 0 && acc >= minAccuracy;
     const proficient = isExamStage ? accuracyMet : correct >= target && accuracyMet;
-    const requiredCorrectForExam = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * TOPIC_EXAM_QUESTION_COUNT);
+    const requiredCorrectForExam = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * examQuestionCount);
     const correctRemaining = isExamStage
       ? Math.max(0, requiredCorrectForExam - correct)
       : Math.max(0, target - correct);
@@ -327,14 +351,14 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
       }
     }
     const streakNeeded = isExamStage
-      ? Math.max(0, TOPIC_EXAM_QUESTION_COUNT - total)
+      ? Math.max(0, examQuestionCount - total)
       : proficient
         ? 0
         : Math.max(correctRemaining, consecutiveNeededForAcc);
     const pct = proficient
       ? 100
       : isExamStage
-        ? Math.min(99, Math.round((total / TOPIC_EXAM_QUESTION_COUNT) * 100))
+        ? Math.min(99, Math.round((total / examQuestionCount) * 100))
         : Math.min(95, Math.round((correct / Math.max(1, target)) * 100));
 
     skills[key] = {
@@ -376,8 +400,11 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
   const acc = !isExamStage && primarySkill?.useRolling
     ? primarySkill.acc
     : stageTotal > 0 ? (stageCorrect / stageTotal) * 100 : 0;
-  const accRounded = Math.round(acc);
-  const examComplete = Boolean(isExamStage && stageTotal >= TOPIC_EXAM_QUESTION_COUNT);
+  const accRounded =
+    isExamStage && acc < TOPIC_EXAM_MIN_ACCURACY
+      ? Math.min(TOPIC_EXAM_MIN_ACCURACY - 1, Math.floor(acc))
+      : Math.round(acc);
+  const examComplete = Boolean(isExamStage && stageTotal >= examQuestionCount);
   const examPassed = Boolean(examComplete && acc >= TOPIC_EXAM_MIN_ACCURACY);
   const examFailed = Boolean(examComplete && !examPassed);
   const accuracyMet = isExamStage ? examPassed : stageTotal > 0 && acc >= minAccuracy;
@@ -387,6 +414,7 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
 
   const completedStages = Array.isArray(progress.completedStages) ? progress.completedStages : [];
   const isCompletedFinal =
+    !activeExamRetake &&
     isUnlocked &&
     isFinalStage &&
     (completedStages.includes(stageIndex) || canCompleteStage);
@@ -426,7 +454,7 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
   const correctPct = isCompletedFinal || canCompleteStage
     ? 100
     : isExamStage
-      ? Math.min(99, Math.round((stageTotal / TOPIC_EXAM_QUESTION_COUNT) * 100))
+      ? Math.min(99, Math.round((stageTotal / examQuestionCount) * 100))
       : Math.min(99, Math.round((effectiveCorrect / Math.max(1, threshold)) * 100));
 
   let tone = 'normal';
@@ -443,13 +471,13 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
     hudReqText = `Unit complete · ${stageCorrect}/${stageTotal} (${accRounded}%)`;
     detailedReqText = nextSubject
       ? `Completed. ${nextSubject.label} is unlocked.`
-      : 'All 8 CEFR A1 units complete.';
+      : `All ${CATEGORY_ORDER.length} CEFR A1 units complete.`;
   } else if (isExamStage) {
-    const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * TOPIC_EXAM_QUESTION_COUNT);
+    const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * examQuestionCount);
     const unlockTarget = nextSubject ? nextSubject.label : 'A1 Certificate';
     tone = examFailed || (stageTotal > 0 && acc < TOPIC_EXAM_MIN_ACCURACY) ? 'warn' : 'normal';
-    hudReqText = `To pass Final Exam & unlock ${unlockTarget}: ${neededCorrect}/${TOPIC_EXAM_QUESTION_COUNT} correct (≥${TOPIC_EXAM_MIN_ACCURACY}%) · Now ${stageCorrect}/${stageTotal} (${accRounded}%)`;
-    detailedReqText = `Final Exam across all stages · ${TOPIC_EXAM_QUESTION_COUNT} questions, 1 try each, no hints · ${TOPIC_EXAM_MIN_ACCURACY}% required.`;
+    hudReqText = `To pass Final Exam & unlock ${unlockTarget}: ${neededCorrect}/${examQuestionCount} correct (≥${TOPIC_EXAM_MIN_ACCURACY}%) · Now ${stageCorrect}/${stageTotal} (${accRounded}%)`;
+    detailedReqText = `Final Exam across all stages · ${examQuestionCount} questions, 3 tries each, no hints · ${TOPIC_EXAM_MIN_ACCURACY}% required.`;
   } else {
     const nextStageLabel = nextStage
       ? nextStage.isExam
@@ -494,10 +522,11 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
     nextSubject,
     isFinalStage,
     isExamStage,
+    isExamRetake: Boolean(activeExamRetake),
     examComplete,
     examPassed,
     examFailed,
-    examQuestionCount: TOPIC_EXAM_QUESTION_COUNT,
+    examQuestionCount,
     isCompletedFinal,
     threshold,
     minAccuracy,
@@ -528,6 +557,9 @@ export function getProgressionSnapshot(catId = state.activeCategory) {
 }
 
 export function isTopicExamActive(catId = state.activeCategory) {
+  if (state.recapDrillActive || state.weakDrillActive || state.polishDrillActive || state.revisionDrillActive) {
+    return false;
+  }
   const snap = getProgressionSnapshot(catId);
   return Boolean(snap.isUnlocked && snap.isExamStage && !snap.isCompletedFinal);
 }
@@ -574,38 +606,262 @@ export function getA1OverallProgress() {
   };
 }
 
+function getNextUnlockTargetLabel(snap) {
+  if (!snap) return '';
+  if (snap.nextStage) {
+    const nextNum = snap.stageNum + 1;
+    const nextTitle = snap.nextStage.shortTitle || snap.nextStage.label || `Stage ${nextNum}`;
+    return snap.nextStage.isExam ? nextTitle : `Stage ${nextNum}: ${nextTitle}`;
+  }
+  if (snap.nextSubject) {
+    return snap.nextSubject.label;
+  }
+  return 'CEFR A1 Mastery';
+}
+
+function getStageRequirementSummary(catId, stageIndex) {
+  const cat = CATEGORIES[catId];
+  const stage = cat?.stages?.[stageIndex];
+  if (!stage) return '';
+  if (stage.isExam) {
+    const examCount = getTopicExamQuestionCount(catId, state.trashedWords);
+    const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * examCount);
+    return `${examCount} questions · ${TOPIC_EXAM_MIN_ACCURACY}% (${neededCorrect}+) · 3 tries`;
+  }
+  const safeCfg = normalizeProgressionConfig(state.progressionConfig || createDefaultProgressionConfig());
+  const topicOverride = safeCfg.perTopicOverrides?.[catId] || null;
+  const minAccuracy = topicOverride?.minAccuracy ?? safeCfg.minAccuracy;
+  const volumeMult = topicOverride?.volumeMultiplier ?? safeCfg.volumeMultiplier ?? PRESET_VOLUME_MULTIPLIER;
+  const wordCount =
+    catId === 'numbers'
+      ? getNumbersStageEffectiveItemCount(stageIndex)
+      : getItemsForStage(catId, stageIndex).length;
+  const target = wordCount > 0 ? Math.max(8, Math.round(wordCount * volumeMult)) : 16;
+  return `${target} correct · ${minAccuracy}% rolling accuracy`;
+}
+
 export function syncProgressionUI() {
   const activeSnap = getProgressionSnapshot();
 
   const examBannerEl = document.getElementById('topic-exam-banner');
   if (examBannerEl) {
-    const showExamBanner = Boolean(
-      activeSnap.isUnlocked && activeSnap.isExamStage && !activeSnap.isCompletedFinal
-    );
-    examBannerEl.classList.toggle('hidden', !showExamBanner);
-    if (showExamBanner) {
-      const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * TOPIC_EXAM_QUESTION_COUNT);
-      const qCount = Math.min(activeSnap.stageTotal, TOPIC_EXAM_QUESTION_COUNT);
-      const scoreBit =
-        activeSnap.stageTotal > 0
-          ? `Score: ${activeSnap.stageCorrect}/${activeSnap.stageTotal} (${activeSnap.accRounded}%)`
-          : `Score: 0/0`;
-      examBannerEl.textContent = `Hard Topic Exam · Question ${qCount}/${TOPIC_EXAM_QUESTION_COUNT} · ${scoreBit} · ${TOPIC_EXAM_MIN_ACCURACY}% (${neededCorrect}+) required · 1 attempt · No hints`;
-      examBannerEl.classList.toggle(
-        'is-danger',
-        activeSnap.stageTotal > 0 && activeSnap.acc < TOPIC_EXAM_MIN_ACCURACY
-      );
+    // Exam metrics are now integrated directly into the Progression Strip
+    examBannerEl.classList.add('hidden');
+  }
+
+  const stageCardEl = document.getElementById('stage-card');
+  const modeClasses = ['is-mode-practice', 'is-mode-rankup', 'is-mode-exam', 'is-mode-unlocked', 'is-mode-recap'];
+
+  if (state.recapDrillActive && stageProgressionHudEl) {
+    const queueLen = Math.max(1, Array.isArray(state.recapDrillQueue) ? state.recapDrillQueue.length : 0);
+    const doneCount = Math.min(queueLen, Math.max(0, Number(state.recapDrillCompletedCount) || 0));
+    const roundNum = Math.max(1, Number(state.recapDrillRound) || 1);
+    const pct = Math.min(100, Math.round((doneCount / queueLen) * 100));
+
+    stageProgressionHudEl.classList.remove(...modeClasses);
+    stageProgressionHudEl.classList.add('is-mode-recap');
+    if (stageCardEl) {
+      stageCardEl.classList.remove(...modeClasses);
+      stageCardEl.classList.add('is-mode-recap');
     }
+    if (hudModeBadgeEl) {
+      hudModeBadgeEl.textContent = roundNum > 1 ? `Recap Drill · Round ${roundNum}` : 'Recap Drill';
+    }
+    if (hudStagePositionEl) {
+      hudStagePositionEl.textContent = `${doneCount} / ${queueLen} words`;
+    }
+    if (hudStageStepperEl) {
+      hudStageStepperEl.innerHTML = '';
+    }
+    if (hudReqPillsEl) {
+      hudReqPillsEl.innerHTML = '';
+    }
+    if (hudNextUnlockEl) {
+      hudNextUnlockEl.textContent = '';
+    }
+    if (hudJumpNextBtn) {
+      hudJumpNextBtn.classList.add('hidden');
+    }
+    if (hudOpenRecapBtn) {
+      hudOpenRecapBtn.classList.remove('hidden');
+    }
+    if (hudProgressionFillEl) {
+      hudProgressionFillEl.style.width = `${pct}%`;
+    }
+
+    progressionHooks.onRenderCategoryNav();
+    progressionHooks.onRenderPathView();
+    return;
+  }
+
+  if (hudOpenRecapBtn) {
+    hudOpenRecapBtn.classList.add('hidden');
   }
 
   if (stageProgressionHudEl && activeSnap.isUnlocked) {
-    const formattedTopicTitle = String(activeSnap.category.label || '').replace(/^(A\d+\.\d+)\s+/, '$1 - ');
     const stageShort = activeSnap.stage?.shortTitle || activeSnap.stage?.label || `Stage ${activeSnap.stageNum}`;
-    hudStageTitleEl.textContent = `${formattedTopicTitle} · ${activeSnap.isExamStage ? stageShort : `Stage ${activeSnap.stageNum}: ${stageShort}`}`;
-    hudStageTitleEl.title = 'Click to open Guidebook and switch freely to any stage';
-    hudStageTitleEl.removeAttribute('aria-expanded');
-    if (hudProgressionFillEl) {
-      hudProgressionFillEl.style.width = `${activeSnap.correctPct}%`;
+
+    const completedSet = new Set(Array.isArray(activeSnap.progress?.completedStages) ? activeSnap.progress.completedStages : []);
+    const isStageAlreadyDone = !activeSnap.isExamRetake && (completedSet.has(activeSnap.stageIndex) || activeSnap.isCompletedFinal);
+    const isPractice = Boolean(!activeSnap.isExamStage && state.practiceMode);
+    const isExam = Boolean(activeSnap.isExamStage && !isStageAlreadyDone);
+    const mode = isPractice
+      ? 'practice'
+      : isStageAlreadyDone
+        ? 'unlocked'
+        : isExam
+          ? 'exam'
+          : 'rankup';
+
+    stageProgressionHudEl.classList.remove(...modeClasses);
+    stageProgressionHudEl.classList.add(`is-mode-${mode}`);
+    if (stageCardEl) {
+      stageCardEl.classList.remove(...modeClasses);
+      stageCardEl.classList.add(`is-mode-${mode}`);
+    }
+
+    if (hudModeBadgeEl) {
+      hudModeBadgeEl.textContent =
+        mode === 'practice'
+          ? 'Practice Mode ✕'
+          : mode === 'exam'
+            ? (activeSnap.isExamRetake ? 'Final Exam · Retake' : 'Final Exam')
+            : mode === 'unlocked'
+              ? 'Stage Unlocked'
+              : 'Rank-Up';
+      const canSkipPractice = mode === 'practice';
+      hudModeBadgeEl.classList.toggle('is-clickable-skip', canSkipPractice);
+      if (canSkipPractice) {
+        hudModeBadgeEl.setAttribute('role', 'button');
+        hudModeBadgeEl.setAttribute('tabindex', '0');
+        hudModeBadgeEl.setAttribute('title', 'Click to skip Practice Mode for this stage and start Rank-Up');
+        hudModeBadgeEl.setAttribute('aria-label', 'Skip Practice Mode for this stage');
+      } else {
+        hudModeBadgeEl.removeAttribute('role');
+        hudModeBadgeEl.removeAttribute('tabindex');
+        hudModeBadgeEl.removeAttribute('title');
+        hudModeBadgeEl.removeAttribute('aria-label');
+      }
+    }
+
+    if (hudStagePositionEl) {
+      hudStagePositionEl.textContent = activeSnap.isExamStage
+        ? `${stageShort} · Stage ${activeSnap.stageNum}/${activeSnap.totalStages}`
+        : `Stage ${activeSnap.stageNum}/${activeSnap.totalStages} · ${stageShort}`;
+    }
+
+    if (hudStageStepperEl) {
+      const stages = activeSnap.category.stages || [];
+      hudStageStepperEl.innerHTML = stages
+        .map((st, idx) => {
+          const isDone = completedSet.has(idx) || activeSnap.isCompletedFinal;
+          const isCur = idx === activeSnap.stageIndex;
+          const cls = [
+            'hud-step-dot',
+            isDone ? 'is-done' : '',
+            isCur ? 'is-current' : '',
+            st.isExam ? 'is-exam' : ''
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const label = st.isExam ? 'E' : isDone && !isCur ? '✓' : String(idx + 1);
+          const title = `${st.isExam ? st.label : `Stage ${idx + 1}: ${st.shortTitle || st.label}`}${isDone ? ' (Unlocked)' : isCur ? ' (Current)' : ''}`;
+          return `<button type="button" class="${cls}" data-hud-stage-idx="${idx}" title="${escapeHtmlText(title)}" aria-label="${escapeHtmlText(title)}">${label}</button>`;
+        })
+        .join('');
+    }
+
+    const speakSkill = activeSnap.skills?.speak || Object.values(activeSnap.skills || {})[0] || null;
+    const nextUnlockLabel = getNextUnlockTargetLabel(activeSnap);
+    hudJumpNextTarget = null;
+
+    if (mode === 'practice') {
+      const pProg = typeof progressionHooks.getPracticeProgress === 'function'
+        ? progressionHooks.getPracticeProgress(activeSnap.category.id)
+        : null;
+      const done = Number(pProg?.doneCount) || 0;
+      const total = Math.max(1, Number(pProg?.totalCount) || 1);
+      const isComplete = Boolean(pProg?.isComplete);
+      const pct = Math.min(100, Math.round((done / total) * 100));
+      if (hudReqPillsEl) {
+        hudReqPillsEl.innerHTML = `
+          <span class="hud-req-pill${isComplete ? ' is-met' : ''}">Preview ${done}/${total}</span>
+          <span class="hud-req-pill is-muted">Unscored</span>
+        `;
+      }
+      if (hudNextUnlockEl) {
+        hudNextUnlockEl.textContent = isComplete
+          ? `Preview complete · Click Next Word to begin Rank-Up for ${nextUnlockLabel}`
+          : `Unscored word preview · Complete all ${total} words to begin Rank-Up`;
+      }
+      if (hudJumpNextBtn) hudJumpNextBtn.classList.add('hidden');
+      if (hudProgressionFillEl) hudProgressionFillEl.style.width = `${pct}%`;
+    } else if (mode === 'exam') {
+      const examCount = activeSnap.examQuestionCount || getTopicExamQuestionCount(activeSnap.category.id, state.trashedWords);
+      const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * examCount);
+      const qCount = Math.min(activeSnap.stageTotal, examCount);
+      const accOk = activeSnap.stageTotal > 0 && activeSnap.acc >= TOPIC_EXAM_MIN_ACCURACY;
+      const accLow = activeSnap.stageTotal > 0 && activeSnap.acc < TOPIC_EXAM_MIN_ACCURACY;
+      if (hudReqPillsEl) {
+        hudReqPillsEl.innerHTML = `
+          <span class="hud-req-pill${qCount >= examCount ? ' is-met' : ''}">Q ${qCount}/${examCount}</span>
+          <span class="hud-req-pill${accOk ? ' is-met' : accLow ? ' is-warn' : ''}">Score ${activeSnap.stageTotal > 0 ? `${activeSnap.accRounded}%` : '—'} / ${TOPIC_EXAM_MIN_ACCURACY}%</span>
+          <span class="hud-req-pill is-muted">3 Tries</span>
+        `;
+      }
+      if (hudNextUnlockEl) {
+        hudNextUnlockEl.textContent = activeSnap.isExamRetake
+          ? `Retake (${neededCorrect}/${examCount} for ${TOPIC_EXAM_MIN_ACCURACY}%) · Passed status preserved`
+          : `Pass at ${TOPIC_EXAM_MIN_ACCURACY}%+ (${neededCorrect}/${examCount}) to unlock → ${nextUnlockLabel}`;
+      }
+      if (hudJumpNextBtn) hudJumpNextBtn.classList.add('hidden');
+      if (hudProgressionFillEl) hudProgressionFillEl.style.width = `${activeSnap.correctPct}%`;
+    } else if (mode === 'unlocked') {
+      if (hudReqPillsEl) {
+        hudReqPillsEl.innerHTML = `<span class="hud-req-pill is-met">Mastered ✓</span>`;
+      }
+      let nextBtnText = '';
+      if (activeSnap.nextStage) {
+        hudJumpNextTarget = { type: 'stage', catId: activeSnap.category.id, stageIndex: activeSnap.stageIndex + 1 };
+        nextBtnText = `Go to ${activeSnap.nextStage.isExam ? 'Final Exam' : `Stage ${activeSnap.stageNum + 1}`} →`;
+      } else if (activeSnap.nextSubject && isCategoryUnlocked(activeSnap.nextSubject.id)) {
+        hudJumpNextTarget = { type: 'category', catId: activeSnap.nextSubject.id };
+        nextBtnText = `Start ${activeSnap.nextSubject.a1Code || activeSnap.nextSubject.label} →`;
+      }
+      if (hudNextUnlockEl) {
+        hudNextUnlockEl.textContent = hudJumpNextTarget
+          ? `Already unlocked → ${nextUnlockLabel}`
+          : 'All A1 stages unlocked · Free review mode';
+      }
+      if (hudJumpNextBtn) {
+        if (hudJumpNextTarget) {
+          hudJumpNextBtn.textContent = nextBtnText;
+          hudJumpNextBtn.classList.remove('hidden');
+        } else {
+          hudJumpNextBtn.classList.add('hidden');
+        }
+      }
+      if (hudProgressionFillEl) hudProgressionFillEl.style.width = '100%';
+    } else {
+      // Rank-Up mode (graded progression toward unlocking next stage)
+      const correct = speakSkill ? speakSkill.correct : activeSnap.stageCorrect;
+      const target = speakSkill ? speakSkill.target : 16;
+      const rollingAcc = speakSkill ? speakSkill.accRounded : activeSnap.accRounded;
+      const hasAttempts = speakSkill ? speakSkill.total > 0 : activeSnap.stageTotal > 0;
+      const volMet = correct >= target;
+      const accMet = hasAttempts && (speakSkill ? speakSkill.acc >= activeSnap.minAccuracy : activeSnap.acc >= activeSnap.minAccuracy);
+      const accLow = hasAttempts && !accMet;
+      if (hudReqPillsEl) {
+        hudReqPillsEl.innerHTML = `
+          <span class="hud-req-pill${volMet ? ' is-met' : ''}" title="Correct answers required in this stage">${volMet ? '✓ ' : ''}Correct ${correct}/${target}</span>
+          <span class="hud-req-pill${accMet ? ' is-met' : accLow ? ' is-warn' : ''}" title="Rolling window accuracy required (${speakSkill?.rollingWindowSize || 12}-question window)">${accMet ? '✓ ' : ''}Rolling ${hasAttempts ? `${rollingAcc}%` : '—'} / ${activeSnap.minAccuracy}%</span>
+        `;
+      }
+      if (hudNextUnlockEl) {
+        hudNextUnlockEl.textContent = `Unlocks → ${nextUnlockLabel}`;
+      }
+      if (hudJumpNextBtn) hudJumpNextBtn.classList.add('hidden');
+      if (hudProgressionFillEl) hudProgressionFillEl.style.width = `${activeSnap.correctPct}%`;
     }
   }
 
@@ -618,14 +874,48 @@ export function openSubjectCompleteModal(completedCatId) {
   if (!subjectCompleteModalBackdropEl) return;
   const completedCat = CATEGORIES[completedCatId];
   const nextCat = getNextCategoryInOrder(completedCatId);
+  const detailsEl = document.getElementById('subject-complete-unlock-details');
+  const tagEl = document.getElementById('subject-complete-tag');
   pendingSubjectNextId = nextCat ? nextCat.id : null;
 
   if (nextCat) {
+    if (tagEl) tagEl.textContent = 'New Series Unlocked';
     if (subjectCompleteTitleEl) {
-      subjectCompleteTitleEl.textContent = `${completedCat.label} Complete`;
+      subjectCompleteTitleEl.textContent = `${nextCat.label} Unlocked!`;
     }
     if (subjectCompleteDescEl) {
-      subjectCompleteDescEl.textContent = `${completedCat.label} finished. ${nextCat.label} is unlocked.`;
+      subjectCompleteDescEl.textContent = `You completed ${completedCat.label} and unlocked the next series.`;
+    }
+    if (detailsEl) {
+      const stages = nextCat.stages || [];
+      const totalWords = stages.reduce((sum, st, idx) => {
+        if (st.isExam) return sum;
+        return sum + (nextCat.id === 'numbers' ? getNumbersStageEffectiveItemCount(idx) : getItemsForStage(nextCat.id, idx).length);
+      }, 0);
+      const stageRowsHTML = stages
+        .map((st, idx) => {
+          const count = st.isExam
+            ? `${getTopicExamQuestionCount(nextCat.id, state.trashedWords)}q Exam`
+            : `${nextCat.id === 'numbers' ? getNumbersStageEffectiveItemCount(idx) : getItemsForStage(nextCat.id, idx).length} words`;
+          return `
+            <div class="unlock-series-stage-row${st.isExam ? ' is-exam' : ''}">
+              <span class="unlock-series-stage-num">${st.isExam ? 'E' : idx + 1}</span>
+              <span class="unlock-series-stage-name">${escapeHtmlText(st.shortTitle || st.label)}</span>
+              <span class="unlock-series-stage-meta">${escapeHtmlText(count)}</span>
+            </div>
+          `;
+        })
+        .join('');
+      detailsEl.innerHTML = `
+        <div class="unlock-transition-strip">
+          <span class="unlock-transition-from">${escapeHtmlText(completedCat.a1Code || completedCat.label)} ✓</span>
+          <span class="unlock-transition-arrow" aria-hidden="true">→</span>
+          <span class="unlock-transition-to">${escapeHtmlText(nextCat.label)}</span>
+        </div>
+        <div class="unlock-series-summary">${stages.length} stages · ${totalWords} words &amp; phrases unlocked</div>
+        <div class="unlock-series-stage-list">${stageRowsHTML}</div>
+      `;
+      detailsEl.classList.remove('hidden');
     }
     if (subjectCompleteNextBtn) {
       subjectCompleteNextBtn.textContent = `Start ${nextCat.label} →`;
@@ -635,12 +925,17 @@ export function openSubjectCompleteModal(completedCatId) {
       subjectCompleteStayBtn.textContent = 'Keep Practicing';
     }
   } else {
+    if (tagEl) tagEl.textContent = 'CEFR A1 Complete';
     if (subjectCompleteTitleEl) {
-      subjectCompleteTitleEl.textContent = 'CEFR A1 Complete';
+      subjectCompleteTitleEl.textContent = 'All A1 Series Unlocked';
     }
     if (subjectCompleteDescEl) {
       subjectCompleteDescEl.textContent =
-        'All 8 Panamanian Spanish A1 units complete.';
+        `All ${CATEGORY_ORDER.length} Panamanian Spanish A1 units complete.`;
+    }
+    if (detailsEl) {
+      detailsEl.innerHTML = '';
+      detailsEl.classList.add('hidden');
     }
     if (subjectCompleteNextBtn) {
       subjectCompleteNextBtn.classList.add('hidden');
@@ -670,7 +965,8 @@ export function openTopicExamFailedModal({
   stageLabel,
   stageCorrect,
   stageTotal,
-  accRounded
+  accRounded,
+  isRetake = false
 }) {
   const backdropEl = document.getElementById('topic-exam-failed-modal-backdrop');
   const titleEl = document.getElementById('topic-exam-failed-title');
@@ -679,12 +975,19 @@ export function openTopicExamFailedModal({
   if (!backdropEl) return;
 
   const catLabel = CATEGORIES[catId]?.label || 'this topic';
-  const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * TOPIC_EXAM_QUESTION_COUNT);
+  const examCount = getTopicExamQuestionCount(catId, state.trashedWords);
+  const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * examCount);
+  const retakeBtn = document.getElementById('topic-exam-retake-btn');
+  if (retakeBtn) {
+    retakeBtn.textContent = `Retake Exam (0/${examCount}) →`;
+  }
   if (titleEl) {
     titleEl.textContent = `${stageLabel || 'Topic Exam'} Not Passed`;
   }
   if (descEl) {
-    descEl.textContent = `You scored ${stageCorrect}/${stageTotal} (${accRounded}%). You need at least ${TOPIC_EXAM_MIN_ACCURACY}% (${neededCorrect}/${TOPIC_EXAM_QUESTION_COUNT}) to pass ${catLabel} and unlock the next unit.`;
+    descEl.textContent = isRetake
+      ? `You scored ${stageCorrect}/${stageTotal} (${accRounded}%). You need at least ${TOPIC_EXAM_MIN_ACCURACY}% (${neededCorrect}/${examCount}) to pass — your previous Passed status is preserved.`
+      : `You scored ${stageCorrect}/${stageTotal} (${accRounded}%). You need at least ${TOPIC_EXAM_MIN_ACCURACY}% (${neededCorrect}/${examCount}) to pass ${catLabel} and unlock the next unit.`;
   }
   if (statsEl) {
     statsEl.innerHTML = `
@@ -717,12 +1020,28 @@ export function retakeTopicExam() {
   const catId = state.activeCategory;
   if (!CATEGORIES[catId] || !isCategoryUnlocked(catId)) return;
   const prog = getCategoryProgress(catId);
+  if (
+    state.examRetakeRun &&
+    state.examRetakeRun.catId === catId &&
+    state.examRetakeRun.stageIndex === prog.stageIndex
+  ) {
+    state.examRetakeRun = { catId, stageIndex: prog.stageIndex, correct: 0, total: 0 };
+    state.answered = false;
+    clearExamSkippedQuestions();
+    closeTopicExamFailedModal();
+    syncProgressionUI();
+    progressionHooks.onSyncQuestionTypeUI();
+    progressionHooks.onSyncDirectionUI();
+    progressionHooks.onLoadQuestion();
+    return;
+  }
   prog.skills = createEmptySkillsMap();
   prog.stageCorrect = 0;
   prog.stageTotal = 0;
   prog.skillTurn = 0;
   prog.recentOutcomes = [];
   state.answered = false;
+  clearExamSkippedQuestions();
   savePersistedData();
   closeTopicExamFailedModal();
   syncProgressionUI();
@@ -937,6 +1256,48 @@ export function openStageCompleteAwardModal({
       </div>
     `;
   }
+  const unlockBoxEl = document.getElementById('stage-award-unlock-box');
+  if (unlockBoxEl) {
+    if (nextStageIndex !== null && CATEGORIES[catId]?.stages?.[nextStageIndex]) {
+      const nextSt = CATEGORIES[catId].stages[nextStageIndex];
+      const nextRows = nextSt.isExam ? [] : (getStageVocabRows(catId, nextStageIndex) || []);
+      const reqSummary = getStageRequirementSummary(catId, nextStageIndex);
+      const previewChipsHTML = nextRows
+        .slice(0, 5)
+        .map((r) => `<span class="unlock-preview-chip">${escapeHtmlText(r.es)}</span>`)
+        .join('');
+      const moreChip = nextRows.length > 5
+        ? `<span class="unlock-preview-chip is-more">+${nextRows.length - 5} more</span>`
+        : '';
+      unlockBoxEl.innerHTML = `
+        <div class="unlock-box-eyebrow">${nextSt.isExam ? 'Final Exam Unlocked' : 'Next Stage Unlocked'}</div>
+        <div class="unlock-box-title">${escapeHtmlText(nextSt.isExam ? nextSt.label : `Stage ${nextStageIndex + 1}: ${nextSt.shortTitle || nextSt.label}`)}</div>
+        <div class="unlock-box-meta">${nextSt.isExam ? `Pass to unlock ${escapeHtmlText(getNextCategoryInOrder(catId)?.label || 'CEFR A1 Mastery')}` : `${nextRows.length} new phrases unlocked`} · Goal: ${escapeHtmlText(reqSummary)}</div>
+        ${previewChipsHTML ? `<div class="unlock-preview-chips">${previewChipsHTML}${moreChip}</div>` : ''}
+      `;
+      unlockBoxEl.classList.remove('hidden');
+    } else if (isFinalStage) {
+      const nextUnit = getNextCategoryInOrder(catId);
+      if (nextUnit) {
+        const stageChips = (nextUnit.stages || [])
+          .map((st, idx) => `<span class="unlock-preview-chip">${escapeHtmlText(st.isExam ? 'Final Exam' : `${idx + 1}. ${st.shortTitle || st.label}`)}</span>`)
+          .join('');
+        unlockBoxEl.innerHTML = `
+          <div class="unlock-box-eyebrow">New Series Unlocked</div>
+          <div class="unlock-box-title">${escapeHtmlText(nextUnit.label)}</div>
+          <div class="unlock-box-meta">${(nextUnit.stages || []).length} stages unlocked</div>
+          <div class="unlock-preview-chips">${stageChips}</div>
+        `;
+        unlockBoxEl.classList.remove('hidden');
+      } else {
+        unlockBoxEl.innerHTML = '';
+        unlockBoxEl.classList.add('hidden');
+      }
+    } else {
+      unlockBoxEl.innerHTML = '';
+      unlockBoxEl.classList.add('hidden');
+    }
+  }
   if (skillsEl && skills) {
     skillsEl.classList.toggle('is-single-skill', activePillars.length === 1);
     skillsEl.innerHTML = activePillars.map((k) => {
@@ -1019,18 +1380,33 @@ export function openNextStagePreviewModal(catId, stageIndex) {
   const startBtnEl = document.getElementById('next-stage-preview-start-btn');
   if (!backdropEl || !bodyEl) return;
 
+  const reqCalloutEl = document.getElementById('next-stage-req-callout');
   const stage = CATEGORIES[catId]?.stages?.[stageIndex];
+  const nextAfterThis = CATEGORIES[catId]?.stages?.[stageIndex + 1] || null;
+  const nextUnitAfter = getNextCategoryInOrder(catId);
+  const unlockTargetAfter = nextAfterThis
+    ? (nextAfterThis.isExam ? nextAfterThis.label : `Stage ${stageIndex + 2}: ${nextAfterThis.shortTitle || nextAfterThis.label}`)
+    : (nextUnitAfter ? nextUnitAfter.label : 'CEFR A1 Mastery');
+  if (reqCalloutEl) {
+    const reqSummary = getStageRequirementSummary(catId, stageIndex);
+    reqCalloutEl.innerHTML = `
+      <span class="next-stage-req-label">To unlock <strong>${escapeHtmlText(unlockTargetAfter)}</strong>:</span>
+      <span class="next-stage-req-val">${escapeHtmlText(reqSummary)}</span>
+    `;
+    reqCalloutEl.classList.remove('hidden');
+  }
   if (stage?.isExam) {
-    const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * TOPIC_EXAM_QUESTION_COUNT);
+    const examCount = getTopicExamQuestionCount(catId, state.trashedWords);
+    const neededCorrect = Math.ceil((TOPIC_EXAM_MIN_ACCURACY / 100) * examCount);
     if (titleEl) titleEl.textContent = stage.label;
     if (subtitleEl) {
       subtitleEl.textContent = `Cumulative final exam across every stage of ${CATEGORIES[catId]?.label || 'this topic'}.`;
     }
     bodyEl.innerHTML = `
       <ul class="exam-briefing-list">
-        <li><strong>${TOPIC_EXAM_QUESTION_COUNT} Questions</strong> drawn from all stages and dynamic scenarios in this topic.</li>
-        <li><strong>${TOPIC_EXAM_MIN_ACCURACY}% Required to Pass</strong> (${neededCorrect} or more correct out of ${TOPIC_EXAM_QUESTION_COUNT}).</li>
-        <li><strong>1 Attempt per Question</strong> — no second tries and no retry rounds.</li>
+        <li><strong>${examCount} Questions</strong> covering every base word &amp; concept across all stages in this topic (no repeats).</li>
+        <li><strong>${TOPIC_EXAM_MIN_ACCURACY}% Required to Pass</strong> (${neededCorrect} or more correct out of ${examCount}).</li>
+        <li><strong>3 Attempts per Question</strong> — the answer stays hidden until your 3rd miss; after 3 misses, you'll hear the pronunciation and can override if the AI misheard you.</li>
         <li><strong>No Practice Mode, No Hints, No Shadowing</strong> — Spanish translations are hidden until after you answer.</li>
         <li>Score below ${TOPIC_EXAM_MIN_ACCURACY}% and you must retake the full exam to unlock the next unit.</li>
       </ul>
@@ -1090,6 +1466,50 @@ export function clearPendingProgressionModals() {
   if (nextStageEl) nextStageEl.classList.add('hidden');
 }
 
+export function recordDailyExamAttempt({
+  catId,
+  stageLabel = '',
+  correct = 0,
+  total = 0,
+  pct = null,
+  passed = false,
+  dateKey = ''
+} = {}) {
+  if (isTrackingDisabled()) return null;
+  if (!catId || !CATEGORIES[catId]) return null;
+  const safeTotal = Math.max(0, Math.floor(Number(total) || 0));
+  if (safeTotal <= 0) return null;
+  const safeCorrect = Math.min(safeTotal, Math.max(0, Math.floor(Number(correct) || 0)));
+  const safePct =
+    pct !== null && Number.isFinite(Number(pct))
+      ? Math.min(100, Math.max(0, Math.round(Number(pct))))
+      : Math.round((safeCorrect / safeTotal) * 100);
+  const key =
+    typeof dateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
+      ? dateKey
+      : getLocalDateKey();
+  const unitLabel = CATEGORIES[catId]?.label || catId;
+  const entry = {
+    catId,
+    unitLabel,
+    stageLabel: (stageLabel || `Final Exam: ${unitLabel}`).trim(),
+    correct: safeCorrect,
+    total: safeTotal,
+    pct: safePct,
+    passed: Boolean(passed),
+    timestamp: Date.now()
+  };
+  if (!state.dailyExamAttempts || typeof state.dailyExamAttempts !== 'object') {
+    state.dailyExamAttempts = {};
+  }
+  if (!Array.isArray(state.dailyExamAttempts[key])) {
+    state.dailyExamAttempts[key] = [];
+  }
+  state.dailyExamAttempts[key].push(entry);
+  savePersistedData();
+  return entry;
+}
+
 export function updateProgressionOnAnswer(isCorrect) {
   if (isTrackingDisabled()) return;
   const catId = state.activeCategory;
@@ -1100,6 +1520,57 @@ export function updateProgressionOnAnswer(isCorrect) {
   if (!cfg || !prog || !stages || stages.length === 0) return;
 
   const prevSnap = getProgressionSnapshot(catId);
+  if (
+    state.examRetakeRun &&
+    state.examRetakeRun.catId === catId &&
+    state.examRetakeRun.stageIndex === prog.stageIndex &&
+    stages[prog.stageIndex]?.isExam
+  ) {
+    state.examRetakeRun.total = Math.max(0, Number(state.examRetakeRun.total) || 0) + 1;
+    if (isCorrect) {
+      state.examRetakeRun.correct = Math.max(0, Number(state.examRetakeRun.correct) || 0) + 1;
+    }
+    const postSnap = getProgressionSnapshot(catId);
+    if (!prevSnap.examComplete && postSnap.isExamStage && postSnap.examComplete) {
+      clearExamSkippedQuestions();
+      recordDailyExamAttempt({
+        catId,
+        stageLabel: stages[prog.stageIndex]?.label || `Final Exam: ${CATEGORIES[catId]?.label || catId}`,
+        correct: postSnap.stageCorrect,
+        total: postSnap.stageTotal,
+        pct: postSnap.accRounded,
+        passed: Boolean(postSnap.examPassed)
+      });
+      if (postSnap.examPassed) {
+        state.examRetakeRun = null;
+        openStageCompleteAwardModal({
+          catId,
+          stageLabel: stages[prog.stageIndex]?.label || 'Topic Exam',
+          stageCorrect: postSnap.stageCorrect,
+          stageTotal: postSnap.stageTotal,
+          accRounded: postSnap.accRounded,
+          skills: postSnap.skills,
+          seenCount: 0,
+          totalCount: 0,
+          nextStageIndex: null,
+          isFinalStage: false,
+          isExamStage: true
+        });
+      } else if (postSnap.examFailed) {
+        openTopicExamFailedModal({
+          catId,
+          stageLabel: stages[prog.stageIndex]?.label || 'Topic Exam',
+          stageCorrect: postSnap.stageCorrect,
+          stageTotal: postSnap.stageTotal,
+          accRounded: postSnap.accRounded,
+          isRetake: true
+        });
+      }
+    }
+    syncProgressionUI();
+    return;
+  }
+
   const activePillars = getActiveSkillPillars();
   const activeSkillKey = prevSnap.activeSkillKey;
   const activeIdx = activePillars.indexOf(activeSkillKey);
@@ -1132,6 +1603,18 @@ export function updateProgressionOnAnswer(isCorrect) {
   const postSnap = getProgressionSnapshot(catId);
   const completedSet = new Set(Array.isArray(prog.completedStages) ? prog.completedStages : []);
   const wasAlreadyCompleted = completedSet.has(prog.stageIndex);
+
+  if (!prevSnap.examComplete && postSnap.isExamStage && postSnap.examComplete) {
+    clearExamSkippedQuestions();
+    recordDailyExamAttempt({
+      catId,
+      stageLabel: stages[prog.stageIndex]?.label || `Final Exam: ${CATEGORIES[catId]?.label || catId}`,
+      correct: postSnap.stageCorrect,
+      total: postSnap.stageTotal,
+      pct: postSnap.accRounded,
+      passed: Boolean(postSnap.examPassed)
+    });
+  }
 
   if (postSnap.canCompleteStage && !wasAlreadyCompleted) {
     const wasFinalCompleted =
@@ -1227,7 +1710,7 @@ export function updateProgressionOnAnswer(isCorrect) {
   syncProgressionUI();
 }
 
-export function selectStageInProgression(catId, stageIndex) {
+export function selectStageInProgression(catId, stageIndex, { startExamRetake = false } = {}) {
   const cat = CATEGORIES[catId];
   if (!cat || !Array.isArray(cat.stages)) return null;
   const idx = Number(stageIndex);
@@ -1274,6 +1757,13 @@ export function selectStageInProgression(catId, stageIndex) {
   state.currentContext = null;
   state.answered = false;
 
+  if (startExamRetake && cat.stages[idx]?.isExam) {
+    state.examRetakeRun = { catId, stageIndex: idx, correct: 0, total: 0 };
+    clearExamSkippedQuestions();
+  } else {
+    state.examRetakeRun = null;
+  }
+
   if (catId === 'numbers' && cat.stages[idx]?.contextMode) {
     state.contextMode = cat.stages[idx].contextMode;
   }
@@ -1293,6 +1783,67 @@ export function selectStageInProgression(catId, stageIndex) {
   }
   progressionHooks.onLoadQuestion();
 
+  return { catId, stageIndex: idx };
+}
+
+export function retakeStageInProgression(catId, stageIndex) {
+  const cat = CATEGORIES[catId];
+  const idx = Number(stageIndex);
+  if (!cat || !Number.isInteger(idx) || idx < 0 || idx >= cat.stages.length) return null;
+  const isExam = Boolean(cat.stages[idx]?.isExam);
+  return selectStageInProgression(catId, idx, { startExamRetake: isExam });
+}
+
+export function resetStageCompletionInProgression(catId, stageIndex) {
+  if (isTrackingDisabled()) return null;
+  const cat = CATEGORIES[catId];
+  if (!cat || !Array.isArray(cat.stages)) return null;
+  const idx = Number(stageIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= cat.stages.length) return null;
+
+  const prog = getCategoryProgress(catId);
+  const completedSet = new Set(Array.isArray(prog.completedStages) ? prog.completedStages : []);
+  const skippedSet = new Set(Array.isArray(prog.skippedStages) ? prog.skippedStages : []);
+  completedSet.delete(idx);
+  skippedSet.delete(idx);
+  prog.completedStages = Array.from(completedSet).sort((a, b) => a - b);
+  prog.skippedStages = Array.from(skippedSet).sort((a, b) => a - b);
+  prog.completed = prog.completedStages.length >= cat.stages.length;
+
+  if (prog.stageSkills && typeof prog.stageSkills === 'object') {
+    delete prog.stageSkills[idx];
+  }
+  if (prog.stageRecentOutcomes && typeof prog.stageRecentOutcomes === 'object') {
+    delete prog.stageRecentOutcomes[idx];
+  }
+  if (
+    state.examRetakeRun &&
+    state.examRetakeRun.catId === catId &&
+    state.examRetakeRun.stageIndex === idx
+  ) {
+    state.examRetakeRun = null;
+  }
+  if (prog.stageIndex === idx) {
+    prog.skills = createEmptySkillsMap();
+    prog.stageCorrect = 0;
+    prog.stageTotal = 0;
+    prog.skillTurn = 0;
+    prog.recentOutcomes = [];
+    if (catId === state.activeCategory) {
+      state.answered = false;
+      clearExamSkippedQuestions();
+    }
+  }
+
+  savePersistedData();
+  syncProgressionUI();
+  if (catId === state.activeCategory) {
+    progressionHooks.onSyncQuestionTypeUI();
+    progressionHooks.onSyncDirectionUI();
+    if (state.activeView === 'play') {
+      progressionHooks.onLoadQuestion();
+    }
+  }
   return { catId, stageIndex: idx };
 }
 
@@ -1655,5 +2206,25 @@ export function initProgressionModule(hooks = {}) {
   const examRetakeBtn = document.getElementById('topic-exam-retake-btn');
   if (examRetakeBtn) {
     examRetakeBtn.addEventListener('click', retakeTopicExam);
+  }
+  if (hudStageStepperEl) {
+    hudStageStepperEl.addEventListener('click', (e) => {
+      const dotBtn = e.target.closest('[data-hud-stage-idx]');
+      if (!dotBtn) return;
+      const idx = Number(dotBtn.dataset.hudStageIdx);
+      if (!Number.isInteger(idx)) return;
+      selectStageInProgression(state.activeCategory, idx);
+    });
+  }
+  if (hudJumpNextBtn) {
+    hudJumpNextBtn.addEventListener('click', () => {
+      if (!hudJumpNextTarget) return;
+      if (hudJumpNextTarget.type === 'stage') {
+        selectStageInProgression(hudJumpNextTarget.catId, hudJumpNextTarget.stageIndex);
+      } else if (hudJumpNextTarget.type === 'category') {
+        progressionHooks.onSwitchCategory(hudJumpNextTarget.catId);
+        progressionHooks.onSwitchView('play');
+      }
+    });
   }
 }

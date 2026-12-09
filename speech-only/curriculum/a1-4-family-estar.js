@@ -5,7 +5,7 @@ export const meta = {
   a1Code: 'A1.4',
   label: 'A1.4 Family & Estar',
   active: true,
-  subtitle: 'Unit 4/8 · Family, possessives, SER descriptions, ESTAR states, and HAY.',
+  subtitle: 'Unit 4/10 · Family, possessives, SER descriptions, ESTAR states, and HAY.',
   description: 'Family, adjectives, SER vs. ESTAR, rooms, and HAY.',
   grammarTitle: 'Unit 4 Grammar Notes',
   grammarRules: [

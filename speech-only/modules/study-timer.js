@@ -4,6 +4,7 @@ import {
   studyTimerValueEl
 } from './dom.js';
 import { isTrackingDisabled, savePersistedData, state } from './state.js';
+import { saveReservedTimeSpent } from './tracking-schema.js';
 import { formatDurationSeconds, getLocalDateKey } from './utils.js';
 
 export const STUDY_IDLE_TIMEOUT_MS = 10000;
@@ -73,6 +74,7 @@ export function addActiveStudySeconds(dateKey, wholeSeconds) {
   }
   state.dailyActiveSeconds[dateKey] =
     (Math.floor(Number(state.dailyActiveSeconds[dateKey]) || 0)) + wholeSeconds;
+  saveReservedTimeSpent(state.dailyActiveSeconds, state.dailySessions);
 }
 
 export function flushStudyTimerDelta(now = Date.now()) {

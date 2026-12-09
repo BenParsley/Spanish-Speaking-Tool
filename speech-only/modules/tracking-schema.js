@@ -16,6 +16,7 @@ import { getLocalDateKey } from './utils.js';
 
 export const STORAGE_KEY = 'spanish_panama_speak_only_v1';
 export const SNAPSHOTS_STORAGE_KEY = 'spanish_panama_speak_only_snapshots_v1';
+export const TIME_SPENT_STORAGE_KEY = 'spanish_panama_speak_only_time_spent_v1';
 
 export const MASTERY_REQUIRED_STREAK = 2;
 export const MASTERY_MIN_ATTEMPTS = 10;
@@ -287,6 +288,103 @@ export function normalizeDailyActiveSeconds(raw) {
   return normalized;
 }
 
+export function mergeDailyActiveSecondsMaps(...maps) {
+  const merged = {};
+  maps.forEach((raw) => {
+    const norm = normalizeDailyActiveSeconds(raw);
+    Object.entries(norm).forEach(([dateKey, secs]) => {
+      merged[dateKey] = Math.max(merged[dateKey] || 0, secs);
+    });
+  });
+  return merged;
+}
+
+export function normalizeDailySessions(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  Object.entries(raw).forEach(([dk, list]) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !Array.isArray(list)) return;
+    const cleaned = list
+      .filter((s) => s && typeof s === 'object' && Number.isFinite(Number(s.start)))
+      .map((s) => {
+        const start = Math.floor(Number(s.start));
+        const end = Math.max(start, Math.floor(Number(s.end) || start));
+        return { start, end };
+      });
+    if (cleaned.length > 0) out[dk] = cleaned;
+  });
+  return out;
+}
+
+export function mergeDailySessionsMaps(...maps) {
+  const merged = {};
+  maps.forEach((raw) => {
+    const norm = normalizeDailySessions(raw);
+    Object.entries(norm).forEach(([dateKey, sessions]) => {
+      if (!merged[dateKey]) merged[dateKey] = [];
+      merged[dateKey].push(...sessions);
+    });
+  });
+  const deduped = {};
+  Object.entries(merged).forEach(([dateKey, sessions]) => {
+    sessions.sort((a, b) => a.start - b.start || a.end - b.end);
+    const out = [];
+    sessions.forEach((s) => {
+      const prev = out[out.length - 1];
+      if (prev && s.start <= prev.end) {
+        prev.end = Math.max(prev.end, s.end);
+      } else {
+        out.push({ start: s.start, end: s.end });
+      }
+    });
+    if (out.length > 0) deduped[dateKey] = out;
+  });
+  return deduped;
+}
+
+export function loadReservedTimeSpent() {
+  try {
+    const raw = localStorage.getItem(TIME_SPENT_STORAGE_KEY);
+    if (!raw) {
+      return { dailyActiveSeconds: {}, dailySessions: {} };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      dailyActiveSeconds: normalizeDailyActiveSeconds(parsed?.dailyActiveSeconds),
+      dailySessions: normalizeDailySessions(parsed?.dailySessions)
+    };
+  } catch {
+    return { dailyActiveSeconds: {}, dailySessions: {} };
+  }
+}
+
+export function saveReservedTimeSpent(dailyActiveSeconds, dailySessions = null) {
+  try {
+    const existing = loadReservedTimeSpent();
+    const mergedSeconds = mergeDailyActiveSecondsMaps(
+      existing.dailyActiveSeconds,
+      dailyActiveSeconds
+    );
+    const mergedSessions = mergeDailySessionsMaps(
+      existing.dailySessions,
+      dailySessions
+    );
+    localStorage.setItem(
+      TIME_SPENT_STORAGE_KEY,
+      JSON.stringify({
+        dailyActiveSeconds: mergedSeconds,
+        dailySessions: mergedSessions
+      })
+    );
+    return { dailyActiveSeconds: mergedSeconds, dailySessions: mergedSessions };
+  } catch {
+    return {
+      dailyActiveSeconds: normalizeDailyActiveSeconds(dailyActiveSeconds),
+      dailySessions: normalizeDailySessions(dailySessions)
+    };
+  }
+}
+
 export function normalizeWordFirstSeenDate(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const normalized = {};
@@ -299,6 +397,84 @@ export function normalizeWordFirstSeenDate(raw) {
       normalized[itemKey] = dateKey;
     } else if (PHRASE_ITEM_MAP.has(itemKey)) {
       normalized[itemKey] = dateKey;
+    }
+  });
+  return normalized;
+}
+
+export function normalizeTrashedWords(raw) {
+  if (!Array.isArray(raw)) return [];
+  const valid = new Set();
+  raw.forEach((itemKey) => {
+    if (typeof itemKey !== 'string' || !itemKey) return;
+    if (itemKey.startsWith('num:')) {
+      const n = Number(itemKey.slice(4));
+      if (!Number.isInteger(n) || n < NUMBER_MIN || n > NUMBER_MAX) return;
+      valid.add(`num:${n}`);
+    } else if (PHRASE_ITEM_MAP.has(itemKey)) {
+      valid.add(itemKey);
+    }
+  });
+  return Array.from(valid);
+}
+
+export function normalizeDrillCorrectCounts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  Object.entries(raw).forEach(([itemKey, val]) => {
+    if (typeof itemKey !== 'string' || !itemKey) return;
+    const count = Math.max(0, Math.floor(Number(val) || 0));
+    if (count <= 0) return;
+    if (itemKey.startsWith('num:')) {
+      const n = Number(itemKey.slice(4));
+      if (!Number.isInteger(n) || n < NUMBER_MIN || n > NUMBER_MAX) return;
+      out[`num:${n}`] = count;
+    } else if (PHRASE_ITEM_MAP.has(itemKey)) {
+      out[itemKey] = count;
+    }
+  });
+  return out;
+}
+
+export function normalizeDailyExamAttempts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const normalized = {};
+  Object.entries(raw).forEach(([dateKey, list]) => {
+    if (typeof dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+    if (!Array.isArray(list)) return;
+    const cleaned = [];
+    list.forEach((entry) => {
+      if (!entry || typeof entry !== 'object') return;
+      const catId = typeof entry.catId === 'string' && CATEGORIES[entry.catId] ? entry.catId : '';
+      if (!catId) return;
+      const total = Math.max(0, Math.floor(Number(entry.total) || 0));
+      if (total <= 0) return;
+      const correct = Math.min(total, Math.max(0, Math.floor(Number(entry.correct) || 0)));
+      const computedPct = Math.round((correct / total) * 100);
+      const rawPct = Number(entry.pct);
+      const pct = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, Math.round(rawPct))) : computedPct;
+      const unitLabel =
+        typeof entry.unitLabel === 'string' && entry.unitLabel.trim()
+          ? entry.unitLabel.trim()
+          : (CATEGORIES[catId]?.label || catId);
+      const stageLabel =
+        typeof entry.stageLabel === 'string' && entry.stageLabel.trim()
+          ? entry.stageLabel.trim()
+          : `Final Exam: ${unitLabel}`;
+      const ts = Number(entry.timestamp);
+      cleaned.push({
+        catId,
+        unitLabel,
+        stageLabel,
+        correct,
+        total,
+        pct,
+        passed: Boolean(entry.passed),
+        timestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0
+      });
+    });
+    if (cleaned.length > 0) {
+      normalized[dateKey] = cleaned;
     }
   });
   return normalized;
@@ -397,6 +573,9 @@ export function createDefaultProfileData() {
     introducedItems: [],
     skippedIntroWords: [],
     skippedIntroStages: [],
+    trashedWords: [],
+    dismissedRecapWords: [],
+    drillCorrectCounts: {},
     practicedStageItems: {},
     completedPracticeStages: [],
     counts: createDefaultCounts(),
@@ -406,6 +585,7 @@ export function createDefaultProfileData() {
     weakPhonemeCounts: {},
     dailyCounts: {},
     dailySessions: {},
+    dailyExamAttempts: {},
     activityNotes: {},
     activityBarNotes: {},
     contextMode: 'bare',
@@ -522,23 +702,6 @@ export function normalizeProfileData(parsed, { isSpeakOnly = false, todayKey, ye
     return out;
   };
 
-  const normalizeDailySessions = (raw) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const out = {};
-    Object.entries(raw).forEach(([dk, list]) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !Array.isArray(list)) return;
-      const cleaned = list
-        .filter((s) => s && typeof s === 'object' && Number.isFinite(Number(s.start)))
-        .map((s) => {
-          const start = Math.floor(Number(s.start));
-          const end = Math.max(start, Math.floor(Number(s.end) || start));
-          return { start, end };
-        });
-      if (cleaned.length > 0) out[dk] = cleaned;
-    });
-    return out;
-  };
-
   const normalizeUsedSlotOptionsByItem = (rawMap) => {
     if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
     const out = {};
@@ -632,6 +795,9 @@ export function normalizeProfileData(parsed, { isSpeakOnly = false, todayKey, ye
       introducedItems: filterStrings(parsed.introducedItems),
       skippedIntroWords: filterStrings(parsed.skippedIntroWords),
       skippedIntroStages: filterStrings(parsed.skippedIntroStages),
+      trashedWords: normalizeTrashedWords(parsed.trashedWords),
+      dismissedRecapWords: normalizeTrashedWords(parsed.dismissedRecapWords),
+      drillCorrectCounts: normalizeDrillCorrectCounts(parsed.drillCorrectCounts),
       practicedStageItems: normalizePracticedStageItems(parsed.practicedStageItems),
       completedPracticeStages: Array.from(new Set(filterStrings(parsed.completedPracticeStages))),
       counts,
@@ -647,6 +813,7 @@ export function normalizeProfileData(parsed, { isSpeakOnly = false, todayKey, ye
           : {},
       dailyCounts,
       dailySessions: normalizeDailySessions(parsed.dailySessions),
+      dailyExamAttempts: normalizeDailyExamAttempts(parsed.dailyExamAttempts),
       activityNotes:
         parsed.activityNotes && typeof parsed.activityNotes === 'object' ? parsed.activityNotes : {},
       activityBarNotes:
@@ -697,16 +864,23 @@ export function createDefaultPersistedData() {
     micDeviceId: '',
     pronunciationEngine: 'local',
     handsFreeReadPrompt: true,
+    recapExplanationEnabled: true,
     strictAccents: false,
     needsInitialSave: false
   };
 }
 
 export function loadPersistedData() {
+  const reserved = loadReservedTimeSpent();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return createDefaultPersistedData();
+      const defaults = createDefaultPersistedData();
+      return {
+        ...defaults,
+        dailyActiveSeconds: reserved.dailyActiveSeconds,
+        dailySessions: reserved.dailySessions
+      };
     }
     const parsed = JSON.parse(raw);
     const parsedSpeed = Number(parsed.speed);
@@ -730,8 +904,15 @@ export function loadPersistedData() {
       yesterdayKey
     });
 
+    const mergedTime = saveReservedTimeSpent(
+      spkRes.profile.dailyActiveSeconds,
+      spkRes.profile.dailySessions
+    );
+
     return {
       ...spkRes.profile,
+      dailyActiveSeconds: mergedTime.dailyActiveSeconds,
+      dailySessions: mergedTime.dailySessions,
       speakOnlyMode: true,
       autoplay: parsed.autoplay !== false,
       speed: !Number.isNaN(parsedSpeed) && parsedSpeed > 0 ? parsedSpeed : 1,
@@ -756,12 +937,18 @@ export function loadPersistedData() {
       micDeviceId: typeof parsed.micDeviceId === 'string' ? parsed.micDeviceId : '',
       pronunciationEngine: 'local',
       handsFreeReadPrompt: parsed.handsFreeReadPrompt !== false,
+      recapExplanationEnabled: parsed.recapExplanationEnabled !== false,
       autoExportEnabled: parsed.autoExportEnabled !== false,
       autoExportPath: typeof parsed.autoExportPath === 'string' ? parsed.autoExportPath.trim() : '',
       strictAccents: false,
       needsInitialSave: spkRes.migrated
     };
   } catch {
-    return createDefaultPersistedData();
+    const defaults = createDefaultPersistedData();
+    return {
+      ...defaults,
+      dailyActiveSeconds: reserved.dailyActiveSeconds,
+      dailySessions: reserved.dailySessions
+    };
   }
 }

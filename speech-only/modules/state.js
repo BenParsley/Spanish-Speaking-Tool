@@ -15,7 +15,11 @@ import {
   createDefaultJourneyRewards,
   createDefaultProfileData,
   loadPersistedData,
-  normalizeProfileData
+  loadReservedTimeSpent,
+  mergeDailyActiveSecondsMaps,
+  mergeDailySessionsMaps,
+  normalizeProfileData,
+  saveReservedTimeSpent
 } from './tracking-schema.js';
 import { getLocalDateKey } from './utils.js';
 
@@ -45,6 +49,9 @@ export const state = {
   introducedItems: new Set(persisted.introducedItems || []),
   skippedIntroWords: new Set(persisted.skippedIntroWords || []),
   skippedIntroStages: new Set(persisted.skippedIntroStages || []),
+  trashedWords: new Set(persisted.trashedWords || []),
+  dismissedRecapWords: new Set(persisted.dismissedRecapWords || []),
+  drillCorrectCounts: persisted.drillCorrectCounts || {},
   practicedStageItems: persisted.practicedStageItems || {},
   completedPracticeStages: new Set(persisted.completedPracticeStages || []),
   practiceQueueStageKey: '',
@@ -63,6 +70,7 @@ export const state = {
   weakPhonemeCounts: persisted.weakPhonemeCounts || {},
   dailyCounts: persisted.dailyCounts,
   dailySessions: persisted.dailySessions || {},
+  dailyExamAttempts: persisted.dailyExamAttempts || {},
   activityNotes: persisted.activityNotes,
   activityBarNotes: persisted.activityBarNotes,
   speechRate: persisted.speechRate,
@@ -71,12 +79,20 @@ export const state = {
   pronunciationEngine: 'local',
   handsFreeMode: false,
   handsFreeReadPrompt: persisted.handsFreeReadPrompt !== false,
+  recapExplanationEnabled: persisted.recapExplanationEnabled !== false,
   autoExportEnabled: persisted.autoExportEnabled !== false,
   autoExportPath: typeof persisted.autoExportPath === 'string' ? persisted.autoExportPath : '',
   autoExportQuestionCount: 0,
   weakDrillActive: false,
   polishDrillActive: false,
   revisionDrillActive: false,
+  recapDrillActive: false,
+  recapDrillQueue: [],
+  recapDrillCursor: 0,
+  recapDrillCompletedCount: 0,
+  recapDrillRound: 1,
+  recapDrillUnitFilter: 'all',
+  recapDrillIssueFilter: 'all',
   practiceMode: false,
   sessionQuestionSeq: 0,
   currentQuestionSkipRecorded: false,
@@ -112,6 +128,13 @@ export const state = {
   selectedSlotChoices: {},
   usedExamQuantityScenarios: new Set(),
   usedExamQuantityStageKey: '',
+  examSkippedQuestionKeys: new Set(),
+  examSkippedStageKey: '',
+  examQueue: [],
+  examQueueStageKey: '',
+  examAskedKeys: new Set(),
+  currentExamEntry: null,
+  examRetakeRun: null,
   reviewFilterCat: persisted.activeCategory || CATEGORY_ORDER[0],
   dictationSequence: [],
   recordSortKey: 'number', // 'number' | 'correct' | 'incorrect' | 'pct' | 'mastery'
@@ -128,6 +151,9 @@ export function extractProfileSnapshotFromState() {
     introducedItems: Array.from(state.introducedItems || []),
     skippedIntroWords: Array.from(state.skippedIntroWords || []),
     skippedIntroStages: Array.from(state.skippedIntroStages || []),
+    trashedWords: Array.from(state.trashedWords || []),
+    dismissedRecapWords: Array.from(state.dismissedRecapWords || []),
+    drillCorrectCounts: state.drillCorrectCounts || {},
     practicedStageItems: state.practicedStageItems || {},
     completedPracticeStages: Array.from(state.completedPracticeStages || []),
     counts: state.counts,
@@ -137,6 +163,7 @@ export function extractProfileSnapshotFromState() {
     weakPhonemeCounts: state.weakPhonemeCounts || {},
     dailyCounts: state.dailyCounts,
     dailySessions: state.dailySessions || {},
+    dailyExamAttempts: state.dailyExamAttempts || {},
     activityNotes: state.activityNotes,
     activityBarNotes: state.activityBarNotes,
     contextMode: state.contextMode,
@@ -157,8 +184,24 @@ export function extractProfileSnapshotFromState() {
   };
 }
 
+export function getPreservedTimeSpent() {
+  const reserved = loadReservedTimeSpent();
+  return {
+    dailyActiveSeconds: mergeDailyActiveSecondsMaps(
+      reserved.dailyActiveSeconds,
+      state.dailyActiveSeconds
+    ),
+    dailySessions: mergeDailySessionsMaps(
+      reserved.dailySessions,
+      state.dailySessions
+    )
+  };
+}
+
 export function applyProfileToState(profile) {
   const src = profile || createDefaultProfileData();
+  // Always preserve real active time spent across deletes, imports, and any randomization
+  const preservedTime = getPreservedTimeSpent();
   state.masteredSet = new Set(src.mastered || []);
   state.reviewSet = new Set(src.review || []);
   state.phraseMasteredSet = new Set(src.phraseMastered || []);
@@ -167,6 +210,12 @@ export function applyProfileToState(profile) {
   state.introducedItems = new Set(src.introducedItems || []);
   state.skippedIntroWords = new Set(src.skippedIntroWords || []);
   state.skippedIntroStages = new Set(src.skippedIntroStages || []);
+  state.trashedWords = new Set(src.trashedWords || []);
+  state.dismissedRecapWords = new Set(src.dismissedRecapWords || []);
+  state.drillCorrectCounts =
+    src.drillCorrectCounts && typeof src.drillCorrectCounts === 'object'
+      ? { ...src.drillCorrectCounts }
+      : {};
   state.practicedStageItems = src.practicedStageItems && typeof src.practicedStageItems === 'object' ? { ...src.practicedStageItems } : {};
   state.completedPracticeStages = new Set(src.completedPracticeStages || []);
   state.practiceQueueStageKey = '';
@@ -187,13 +236,22 @@ export function applyProfileToState(profile) {
   state.dailyPronunciation = src.dailyPronunciation || {};
   state.weakPhonemeCounts = src.weakPhonemeCounts || {};
   state.dailyCounts = src.dailyCounts || {};
-  state.dailySessions = src.dailySessions || {};
+  state.dailySessions = preservedTime.dailySessions;
+  state.dailyExamAttempts =
+    src.dailyExamAttempts && typeof src.dailyExamAttempts === 'object'
+      ? Object.fromEntries(
+          Object.entries(src.dailyExamAttempts).map(([dk, arr]) => [
+            dk,
+            Array.isArray(arr) ? arr.map((a) => ({ ...a })) : []
+          ])
+        )
+      : {};
   state.activityNotes = src.activityNotes || {};
   state.activityBarNotes = src.activityBarNotes || {};
   state.contextMode = src.contextMode || 'bare';
   state.srs = src.srs || {};
   state.phraseSrs = src.phraseSrs || {};
-  state.dailyActiveSeconds = src.dailyActiveSeconds || {};
+  state.dailyActiveSeconds = preservedTime.dailyActiveSeconds;
   state.wordFirstSeenDate = src.wordFirstSeenDate && typeof src.wordFirstSeenDate === 'object' ? { ...src.wordFirstSeenDate } : {};
   state.quantityScenarioMisses =
     src.quantityScenarioMisses && typeof src.quantityScenarioMisses === 'object'
@@ -209,6 +267,13 @@ export function applyProfileToState(profile) {
         )
       : {};
   state.selectedSlotChoices = {};
+  state.examSkippedQuestionKeys = new Set();
+  state.examSkippedStageKey = '';
+  state.examQueue = [];
+  state.examQueueStageKey = '';
+  state.examAskedKeys = new Set();
+  state.currentExamEntry = null;
+  state.examRetakeRun = null;
   state.structureFillStats =
     src.structureFillStats && typeof src.structureFillStats === 'object'
       ? Object.fromEntries(
@@ -283,6 +348,7 @@ export function buildProgressExportPayload() {
     micDeviceId: state.micDeviceId,
     pronunciationEngine: 'local',
     handsFreeReadPrompt: state.handsFreeReadPrompt !== false,
+    recapExplanationEnabled: state.recapExplanationEnabled !== false,
     autoExportEnabled: state.autoExportEnabled !== false,
     autoExportPath: typeof state.autoExportPath === 'string' ? state.autoExportPath.trim() : '',
     strictAccents: state.strictAccents
@@ -290,11 +356,21 @@ export function buildProgressExportPayload() {
 }
 
 export function resetAllProgressData() {
+  // Lock in and preserve all recorded active time spent before clearing progress
+  const preservedTime = getPreservedTimeSpent();
+  saveReservedTimeSpent(preservedTime.dailyActiveSeconds, preservedTime.dailySessions);
   const fresh = createDefaultProfileData();
   applyProfileToState(fresh);
+  state.dailyActiveSeconds = preservedTime.dailyActiveSeconds;
+  state.dailySessions = preservedTime.dailySessions;
   state.weakDrillActive = false;
   state.polishDrillActive = false;
   state.revisionDrillActive = false;
+  state.recapDrillActive = false;
+  state.recapDrillQueue = [];
+  state.recapDrillCursor = 0;
+  state.recapDrillCompletedCount = 0;
+  state.recapDrillRound = 1;
   state.practiceMode = false;
   state.sessionQuestionSeq = 0;
   state.currentQuestionSkipRecorded = false;
@@ -304,6 +380,13 @@ export function resetAllProgressData() {
   state.skipCooldownUntilByKey = {};
   state.skipBanTierByKey = {};
   state.autoExportQuestionCount = 0;
+  state.examSkippedQuestionKeys = new Set();
+  state.examSkippedStageKey = '';
+  state.examQueue = [];
+  state.examQueueStageKey = '';
+  state.examAskedKeys = new Set();
+  state.currentExamEntry = null;
+  state.examRetakeRun = null;
   try {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(SNAPSHOTS_STORAGE_KEY);
@@ -328,7 +411,8 @@ export function importProgressPayload(rawObj) {
     'counts' in rawProfile ||
     'phraseCounts' in rawProfile ||
     'categoryProgress' in rawProfile ||
-    'dailyCounts' in rawProfile;
+    'dailyCounts' in rawProfile ||
+    'dailyExamAttempts' in rawProfile;
   if (!hasProgressKeys) {
     return { ok: false, error: 'File does not contain valid progress data.' };
   }
@@ -353,6 +437,7 @@ export function importProgressPayload(rawObj) {
   if (rawObj.correctSound !== undefined) state.correctSound = String(rawObj.correctSound);
   if (rawObj.incorrectSound !== undefined) state.incorrectSound = String(rawObj.incorrectSound);
   if (typeof rawObj.handsFreeReadPrompt === 'boolean') state.handsFreeReadPrompt = rawObj.handsFreeReadPrompt;
+  if (typeof rawObj.recapExplanationEnabled === 'boolean') state.recapExplanationEnabled = rawObj.recapExplanationEnabled;
   if (typeof rawObj.autoExportEnabled === 'boolean') state.autoExportEnabled = rawObj.autoExportEnabled;
   if (typeof rawObj.autoExportPath === 'string') state.autoExportPath = rawObj.autoExportPath.trim();
   if (typeof rawObj.strictAccents === 'boolean') state.strictAccents = rawObj.strictAccents;
@@ -366,6 +451,7 @@ export function importProgressPayload(rawObj) {
 export function savePersistedData() {
   if (state.trackingDisabled) return;
   try {
+    saveReservedTimeSpent(state.dailyActiveSeconds, state.dailySessions);
     const payload = buildProgressExportPayload();
     delete payload.exportedAt;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -406,4 +492,123 @@ export function isVocabItemProficient(entry) {
   const correct = Math.max(0, Number(entry.correct) || 0);
   const incorrect = Math.max(0, Number(entry.incorrect) || 0);
   return correct >= 12 && correct + incorrect > 16;
+}
+
+export function clearExamSkippedQuestions() {
+  if (state.examSkippedQuestionKeys instanceof Set) {
+    state.examSkippedQuestionKeys.clear();
+  } else {
+    state.examSkippedQuestionKeys = new Set();
+  }
+  state.examSkippedStageKey = '';
+  state.examQueue = [];
+  state.examQueueStageKey = '';
+  if (state.examAskedKeys instanceof Set) {
+    state.examAskedKeys.clear();
+  } else {
+    state.examAskedKeys = new Set();
+  }
+  state.currentExamEntry = null;
+}
+
+export function getTrashKeyForWord(catId, itemOrNum) {
+  if (catId === 'numbers' || typeof itemOrNum === 'number') {
+    const n = Number(itemOrNum);
+    return Number.isInteger(n) ? `num:${n}` : '';
+  }
+  if (itemOrNum && typeof itemOrNum === 'object' && itemOrNum.id) {
+    return String(itemOrNum.id);
+  }
+  return typeof itemOrNum === 'string' ? itemOrNum.trim() : '';
+}
+
+export function isWordTrashed(trashKey) {
+  if (!trashKey || typeof trashKey !== 'string') return false;
+  return state.trashedWords instanceof Set && state.trashedWords.has(trashKey);
+}
+
+export function trashWord(trashKey) {
+  if (!trashKey || typeof trashKey !== 'string') return false;
+  if (!(state.trashedWords instanceof Set)) state.trashedWords = new Set();
+  const had = state.trashedWords.has(trashKey);
+  state.trashedWords.add(trashKey);
+  if (!had) savePersistedData();
+  return !had;
+}
+
+export function untrashWord(trashKey) {
+  if (!trashKey || typeof trashKey !== 'string') return false;
+  if (!(state.trashedWords instanceof Set)) return false;
+  const deleted = state.trashedWords.delete(trashKey);
+  if (deleted) savePersistedData();
+  return deleted;
+}
+
+export function toggleTrashWord(trashKey) {
+  if (!trashKey || typeof trashKey !== 'string') return false;
+  if (isWordTrashed(trashKey)) {
+    untrashWord(trashKey);
+    return false;
+  }
+  trashWord(trashKey);
+  return true;
+}
+
+export function isWordDismissedFromRecap(wordKey) {
+  if (!wordKey || typeof wordKey !== 'string') return false;
+  return state.dismissedRecapWords instanceof Set && state.dismissedRecapWords.has(wordKey);
+}
+
+export const DRILL_CONFIDENCE_THRESHOLD = 5;
+
+export function dismissWordFromRecap(wordKey) {
+  if (!wordKey || typeof wordKey !== 'string') return false;
+  if (!(state.dismissedRecapWords instanceof Set)) state.dismissedRecapWords = new Set();
+  const had = state.dismissedRecapWords.has(wordKey);
+  state.dismissedRecapWords.add(wordKey);
+  if (state.drillCorrectCounts && wordKey in state.drillCorrectCounts) {
+    delete state.drillCorrectCounts[wordKey];
+  }
+  if (!had) savePersistedData();
+  return !had;
+}
+
+export function restoreWordToRecapIfDismissed(wordKey) {
+  if (!wordKey || typeof wordKey !== 'string') return false;
+  let changed = false;
+  if (state.dismissedRecapWords instanceof Set && state.dismissedRecapWords.delete(wordKey)) {
+    changed = true;
+  }
+  if (state.drillCorrectCounts && wordKey in state.drillCorrectCounts) {
+    delete state.drillCorrectCounts[wordKey];
+    changed = true;
+  }
+  return changed;
+}
+
+export function recordDrillCorrectConfidence(wordKey) {
+  if (!wordKey || typeof wordKey !== 'string' || state.trackingDisabled) {
+    return { count: 0, graduated: false };
+  }
+  if (!state.drillCorrectCounts || typeof state.drillCorrectCounts !== 'object') {
+    state.drillCorrectCounts = {};
+  }
+  const nextCount = Math.max(0, Math.floor(Number(state.drillCorrectCounts[wordKey]) || 0)) + 1;
+  if (nextCount >= DRILL_CONFIDENCE_THRESHOLD) {
+    delete state.drillCorrectCounts[wordKey];
+    if (!(state.dismissedRecapWords instanceof Set)) state.dismissedRecapWords = new Set();
+    state.dismissedRecapWords.add(wordKey);
+    savePersistedData();
+    return { count: nextCount, graduated: true };
+  }
+  state.drillCorrectCounts[wordKey] = nextCount;
+  savePersistedData();
+  return { count: nextCount, graduated: false };
+}
+
+export function restoreAllRecapWords() {
+  if (!(state.dismissedRecapWords instanceof Set) || state.dismissedRecapWords.size === 0) return false;
+  state.dismissedRecapWords.clear();
+  savePersistedData();
+  return true;
 }
